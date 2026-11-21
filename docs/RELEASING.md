@@ -68,8 +68,14 @@ before uploading and again on the published assets.
    `package.json`; runs typecheck and tests; fetches and verifies mpv;
    runs `npm run build:win` (whose `afterPack` hook fails if mpv, ffmpeg,
    ffprobe, better-sqlite3 or sharp is missing from the package); runs
-   `verify-release.cjs`; and creates a **draft** release with the four files
-   and the release notes.
+   `verify-release.cjs`; and uploads the files as an artifact. That `build`
+   job is read-only: `npm ci` runs every dependency's install scripts, so it
+   holds no token that can change releases. A separate `publish` job, the only
+   one with `contents: write`, installs nothing; it downloads the artifact,
+   runs `verify-release.cjs` again and creates a **draft** release with the
+   four files and the release notes. It runs in the `release` environment:
+   add yourself as a required reviewer there (Settings -> Environments) to
+   approve each draft. `src/main/workflowSecurity.test.ts` keeps this split.
 4. **Try the draft.** Download its installer, install over the previous
    version, open a drive, play a video. Then press **Publish** on the draft.
 5. Publishing triggers the `published` job, which downloads the public assets
