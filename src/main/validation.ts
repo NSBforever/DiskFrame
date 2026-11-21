@@ -194,6 +194,42 @@ export function isWatchIgnoredPath(filePath: string): boolean {
   return false
 }
 
+const isNum = (v: unknown, min: number, max: number): boolean =>
+  typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max
+const isTrack = (v: unknown): boolean => v === 'no' || v === 'auto' || (Number.isInteger(v) && isNum(v, 0, 1000))
+/** The properties the viewer and overlay set, each with the values it may take. */
+const MPV_PROPERTIES: Record<string, (v: unknown) => boolean> = {
+  pause: (v) => typeof v === 'boolean',
+  mute: (v) => typeof v === 'boolean',
+  volume: (v) => isNum(v, 0, 1000),
+  speed: (v) => isNum(v, 0.01, 100),
+  aid: isTrack,
+  sid: isTrack,
+  'sub-color': (v) => typeof v === 'string' && /^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/.test(v),
+  'sub-back-color': (v) => typeof v === 'string' && /^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/.test(v)
+}
+
+/**
+ * Commands the renderer may send to mpv. mpv's IPC also runs programs (`run`,
+ * `subprocess`), loads files, URLs and scripts, and changes any option, so a
+ * renderer is limited to driving playback.
+ */
+export function isAllowedMpvCommand(command: unknown, args: unknown): boolean {
+  if (!Array.isArray(args)) return false
+  switch (command) {
+    case 'seek':
+      return args.length === 2 && isNum(args[0], -1e7, 1e7) && args[1] === 'absolute'
+    case 'cycle':
+      return args.length === 1 && args[0] === 'sub'
+    case 'add':
+      return args.length === 2 && args[0] === 'sub-scale' && isNum(args[1], -1, 1)
+    case 'set_property':
+      return args.length === 2 && typeof args[0] === 'string' && Object.hasOwn(MPV_PROPERTIES, args[0]) && MPV_PROPERTIES[args[0]](args[1])
+    default:
+      return false
+  }
+}
+
 /** Absolute local paths only - no UNC shares, no relative or traversal input. */
 export function isSafeLocalPath(value: unknown): value is string {
   if (typeof value !== 'string' || value.length === 0 || value.length > 4096) return false
