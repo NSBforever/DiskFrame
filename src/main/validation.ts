@@ -223,6 +223,9 @@ export function isAllowedMpvCommand(command: unknown, args: unknown): boolean {
       return args.length === 1 && args[0] === 'sub'
     case 'add':
       return args.length === 2 && args[0] === 'sub-scale' && isNum(args[1], -1, 1)
+    case 'frame-step':
+    case 'frame-back-step':
+      return args.length === 0
     case 'set_property':
       return args.length === 2 && typeof args[0] === 'string' && Object.hasOwn(MPV_PROPERTIES, args[0]) && MPV_PROPERTIES[args[0]](args[1])
     default:

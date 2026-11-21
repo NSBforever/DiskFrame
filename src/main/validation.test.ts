@@ -1,5 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import {
   isSafeLocalPath,
   normalizeDrive,
@@ -32,9 +34,28 @@ test('isAllowedMpvCommand admits exactly what the viewer and overlay send', () =
     ['set_property', ['sub-back-color', '#000000CC']],
     ['set_property', ['sub-color', '#FFFF00']],
     ['add', ['sub-scale', 0.1]],
-    ['add', ['sub-scale', -0.1]]
+    ['add', ['sub-scale', -0.1]],
+    ['frame-step', []],
+    ['frame-back-step', []]
   ]
   for (const [c, a] of ok) assert.ok(isAllowedMpvCommand(c, a), `${c} ${JSON.stringify(a)}`)
+})
+
+// The allowlist once missed the viewer's frame-step keys. Read every mpv call
+// the viewer and overlay make and require the allowlist to know each command
+// and property, so a new control cannot be silently refused.
+test('every mpv command and property the UI sends is on the allowlist', () => {
+  const src = ['src/renderer/src/components/media-viewer/ImageLoader.tsx', 'resources/overlay/controls.html']
+    .map((f) => readFileSync(join(process.cwd(), f), 'utf8'))
+    .join('\n')
+  const calls = [...src.matchAll(/\b(?:mpv|cmd|sendMpvCommand)\(([^,()]+),\s*(\[[^\]]*\])?/g)]
+  const commands = new Set(calls.flatMap((m) => [...m[1].matchAll(/'([a-z_-]+)'/g)].map((x) => x[1])))
+  const props = new Set([...src.matchAll(/'set_property',\s*\[\s*'([a-z-]+)'/g)].map((m) => m[1]))
+  assert.ok(commands.size >= 5 && props.size >= 6, `parser found ${[...commands]} / ${[...props]}`)
+  const probes: unknown[][] = [[], ['sub'], [0, 'absolute'], ['pause', true], ['sub-scale', 0.1]]
+  for (const c of commands) assert.ok(probes.some((a) => isAllowedMpvCommand(c, a)), `command ${c}`)
+  const values: unknown[] = [true, 1, '#FFFFFF', 'no']
+  for (const p of props) assert.ok(values.some((v) => isAllowedMpvCommand('set_property', [p, v])), `property ${p}`)
 })
 
 test('isAllowedMpvCommand refuses anything that can run code, load or reconfigure', () => {
@@ -59,6 +80,7 @@ test('isAllowedMpvCommand refuses anything that can run code, load or reconfigur
     ['set_property', ['sub-color', 'red; run calc']],
     ['add', ['volume-max', 1000]],
     ['add', ['sub-scale', 50]],
+    ['frame-step', [1]],
     [undefined, undefined],
     ['seek', 'not-an-array']
   ]
