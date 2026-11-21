@@ -60,6 +60,31 @@ test('every checkout drops its token (persist-credentials: false)', () => {
   assert.deepEqual(bad, [])
 })
 
+// ${{ github.event.* }} inside `run:` is pasted into the script before the
+// shell runs it (script injection). Pass such values through `env:`.
+export const injectedSteps = (text: string): string[] =>
+  text
+    .split(/\n(?=\s*- )/)
+    .filter((step) => /\$\{\{\s*github\.event\./.test(step.split(/\brun:/)[1] ?? ''))
+    .map((step) => step.trim().split('\n')[0])
+
+test('the injection check finds event text in run: and allows it in env:', () => {
+  const bad = '      - name: x\n        run: gh release download "${{ github.event.release.tag_name }}"\n'
+  const ok = '      - name: x\n        env:\n          TAG: ${{ github.event.release.tag_name }}\n        run: gh release download "$TAG"\n'
+  assert.equal(injectedSteps(bad).length, 1)
+  assert.equal(injectedSteps(ok).length, 0)
+})
+
+test('no event text is interpolated into a shell script', () => {
+  const bad = workflows.flatMap(({ file, text }) => injectedSteps(text).map((s) => `${file}: ${s}`))
+  assert.deepEqual(bad, [])
+})
+
+test('release.yml has the build, publish and published jobs', () => {
+  const release = workflows.find((w) => w.file === 'release.yml')
+  assert.deepEqual(jobsOf(release?.text ?? '').map((j) => j.name), ['build', 'publish', 'published'])
+})
+
 test('the draft release is created by a job that does not install packages', () => {
   const release = workflows.find((w) => w.file === 'release.yml')
   assert.ok(release)

@@ -75,7 +75,15 @@ before uploading and again on the published assets.
    runs `verify-release.cjs` again and creates a **draft** release with the
    four files and the release notes. It runs in the `release` environment:
    add yourself as a required reviewer there (Settings -> Environments) to
-   approve each draft. `src/main/workflowSecurity.test.ts` keeps this split.
+   approve each draft. Until a reviewer is added there, the environment exists but
+   adds no approval step. `src/main/workflowSecurity.test.ts` keeps this split.
+   What `verify-release.cjs` proves is that the four files agree with each
+   other, not that they were built from untampered code: an install script in
+   the build job could still change the installer and regenerate `latest.yml`.
+   Only signing the installer (security finding U-1) closes that.
+   better-sqlite3: CI's `npm ci` compiles it (Visual Studio is on the runner),
+   and a compiled `build/Release` binary is loaded in preference to the
+   prebuilt one in `prebuilds/`; both are Node-API, so either works in Electron.
 4. **Try the draft.** Download its installer, install over the previous
    version, open a drive, play a video. Then press **Publish** on the draft.
 5. Publishing triggers the `published` job, which downloads the public assets
