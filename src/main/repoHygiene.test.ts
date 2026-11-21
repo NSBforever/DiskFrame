@@ -34,7 +34,8 @@ test('the home-path matcher finds real names and ignores placeholders', () => {
 test('no tracked text file names a real user profile folder', () => {
   const hits: string[] = []
   for (const f of tracked) {
-    if (f === 'package-lock.json' || MEDIA.test(f)) continue
+    // This file's own fixtures are made-up names.
+    if (f === 'package-lock.json' || f === 'src/main/repoHygiene.test.ts' || MEDIA.test(f)) continue
     let buf: Buffer
     try {
       buf = readFileSync(join(root, f))
