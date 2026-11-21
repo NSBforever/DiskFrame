@@ -8,14 +8,27 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim()
-const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean)
+const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' })
+  .split('\0')
+  .filter(Boolean)
 
 // Placeholder user names that may appear in docs and tests.
-const PLACEHOLDERS = new Set(['user', 'username', 'me', 'you', 'test', 'public', 'default', 'runneradmin', 'name'])
+const PLACEHOLDERS = new Set([
+  'user',
+  'username',
+  'me',
+  'you',
+  'test',
+  'public',
+  'default',
+  'runneradmin',
+  'name'
+])
 // C:\Users\<name>, C:/Users/<name>, C:\\Users\\<name> (JS strings), /c/Users/<name> (Git Bash)
 // The name must be a folder (followed by a separator): `C:\Users\a.jpg` and
 // `C:\Users\...\x` in tests and comments are not profiles.
-const HOME = /(?:\b[A-Za-z]:|\/[a-z])(?:\\\\|\\|\/)Users(?:\\\\|\\|\/)([A-Za-z0-9][A-Za-z0-9._-]*)(?=[\\/])/g
+const HOME =
+  /(?:\b[A-Za-z]:|\/[a-z])(?:\\\\|\\|\/)Users(?:\\\\|\\|\/)([A-Za-z0-9][A-Za-z0-9._-]*)(?=[\\/])/g
 const MEDIA = /\.(jpe?g|png|heic|heif|webp|gif|bmp|tiff?|mp4|mov|m4v|mkv|avi)$/i
 const MEDIA_DIRS = ['assets/', 'build/', 'resources/', 'src/renderer/src/assets/']
 

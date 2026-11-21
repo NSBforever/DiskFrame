@@ -26,11 +26,14 @@ export function jobsOf(text: string): { name: string; body: string }[] {
   return jobs
 }
 
-const runsNpm = (body: string): boolean => /^\s*(-\s*)?run:.*\bnp[mx]\b/m.test(body) || /^\s+np[mx] /m.test(body)
+const runsNpm = (body: string): boolean =>
+  /^\s*(-\s*)?run:.*\bnp[mx]\b/m.test(body) || /^\s+np[mx] /m.test(body)
 const writes = (body: string): boolean => /contents:\s*write/.test(body)
 
 test('the job parser sees every job', () => {
-  const jobs = jobsOf('on: push\njobs:\n  a:\n    steps:\n      - run: npm ci\n  b:\n    permissions:\n      contents: write\n')
+  const jobs = jobsOf(
+    'on: push\njobs:\n  a:\n    steps:\n      - run: npm ci\n  b:\n    permissions:\n      contents: write\n'
+  )
   assert.deepEqual(
     jobs.map((j) => [j.name, runsNpm(j.body), writes(j.body)]),
     [
@@ -54,7 +57,8 @@ test('every checkout drops its token (persist-credentials: false)', () => {
   for (const { file, text } of workflows) {
     const steps = text.split(/\n(?=\s*- )/)
     steps.forEach((s, i) => {
-      if (/uses:\s*actions\/checkout@/.test(s) && !/persist-credentials:\s*false/.test(s)) bad.push(`${file} step ${i}`)
+      if (/uses:\s*actions\/checkout@/.test(s) && !/persist-credentials:\s*false/.test(s))
+        bad.push(`${file} step ${i}`)
     })
   }
   assert.deepEqual(bad, [])
@@ -69,8 +73,10 @@ export const injectedSteps = (text: string): string[] =>
     .map((step) => step.trim().split('\n')[0])
 
 test('the injection check finds event text in run: and allows it in env:', () => {
-  const bad = '      - name: x\n        run: gh release download "${{ github.event.release.tag_name }}"\n'
-  const ok = '      - name: x\n        env:\n          TAG: ${{ github.event.release.tag_name }}\n        run: gh release download "$TAG"\n'
+  const bad =
+    '      - name: x\n        run: gh release download "${{ github.event.release.tag_name }}"\n'
+  const ok =
+    '      - name: x\n        env:\n          TAG: ${{ github.event.release.tag_name }}\n        run: gh release download "$TAG"\n'
   assert.equal(injectedSteps(bad).length, 1)
   assert.equal(injectedSteps(ok).length, 0)
 })
@@ -82,7 +88,10 @@ test('no event text is interpolated into a shell script', () => {
 
 test('release.yml has the build, publish and published jobs', () => {
   const release = workflows.find((w) => w.file === 'release.yml')
-  assert.deepEqual(jobsOf(release?.text ?? '').map((j) => j.name), ['build', 'publish', 'published'])
+  assert.deepEqual(
+    jobsOf(release?.text ?? '').map((j) => j.name),
+    ['build', 'publish', 'published']
+  )
 })
 
 test('the draft release is created by a job that does not install packages', () => {
