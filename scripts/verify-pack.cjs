@@ -13,7 +13,8 @@ const REQUIRED = [
   'resources/bin/win/mpv.exe',
   'node_modules/ffmpeg-static/ffmpeg.exe',
   'node_modules/ffprobe-static/bin/win32/x64/ffprobe.exe',
-  'node_modules/better-sqlite3/build/Release/better_sqlite3.node'
+  // better-sqlite3 13+ is Node-API: one prebuilt binary for every Electron.
+  'node_modules/better-sqlite3/prebuilds/win32-x64.node'
 ]
 
 exports.default = async function verifyPack(context) {
