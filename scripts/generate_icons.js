@@ -2,7 +2,10 @@ import sharp from 'sharp';
 import fs from 'fs';
 import path from 'path';
 
-const sourceImage = 'C:\\Users\\nagir\\.gemini\\antigravity-ide\\brain\\dbd73660-cd6b-4062-b4eb-cfc8fc75e075\\diskframe_app_logo_1784908873654.png';
+// Usage: node scripts/generate_icons.js <source-logo.png>
+if (!process.argv[2]) throw new Error('usage: node scripts/generate_icons.js <source-logo.png>');
+// A buffer, never a path: libvips memory-maps files it is given by path.
+const sourceImage = fs.readFileSync(process.argv[2]);
 const buildIconPng = 'build/icon.png';
 const resourcesIconPng = 'resources/icon.png';
 const buildIconIco = 'build/icon.ico';
