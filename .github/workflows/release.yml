@@ -18,10 +18,15 @@ jobs:
     if: github.event_name == 'push'
     runs-on: windows-latest
     timeout-minutes: 45
+    # Read-only on purpose: npm ci runs the install scripts of every
+    # dependency, so nothing in this job may hold a token that can change
+    # releases. The publish job below creates the draft from the artifact.
     permissions:
-      contents: write # create the draft release
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -77,6 +82,32 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The only job that can write releases. It installs no packages and runs no
+  # build: it takes the built files, checks them again, and creates the draft.
+  # The `release` environment is where a required reviewer can be added
+  # (Settings -> Environments) so a draft needs the owner's approval too.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write # create the draft release
+    steps:
+      # Only for the release notes and scripts/verify-release.cjs (Node built-ins only).
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: diskframe-${{ github.ref_name }}
+          path: dist
+      - name: Verify the release files
+        run: node scripts/verify-release.cjs dist
+
       - name: Create the draft release
         shell: bash
         env:
@@ -105,6 +136,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
