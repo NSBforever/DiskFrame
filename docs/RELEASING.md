@@ -34,7 +34,32 @@ before uploading and again on the published assets.
    To change mpv: replace the asset and commit the new checksum
    (`sha256sum resources/bin/win/mpv.exe`).
 
-2. **Code signing (optional, not set up).** No certificate exists yet, so
+2. **Update signing (required before the next release).** Installed copies
+   install an update only if `latest.yml` carries a valid Ed25519
+   `diskframeSignature` from a key listed in `UPDATE_PUBLIC_KEYS`
+   (`src/main/updateSignature.ts`). The `publish` job signs with the
+   `DF_UPDATE_SIGNING_KEY` secret of the `release` environment and fails if
+   that secret is missing or does not match a listed key. Set it up once, on
+   your own PC:
+
+   ```bash
+   node scripts/update-signing-key.mts "%USERPROFILE%\Documents\diskframe-update-signing.pem"
+   ```
+
+   It prints only the public key. Put that into `UPDATE_PUBLIC_KEYS` and commit
+   it. Store the private key as the environment secret (this reads the file;
+   the key never appears on screen):
+
+   ```bash
+   gh secret set DF_UPDATE_SIGNING_KEY --env release < "%USERPROFILE%\Documents\diskframe-update-signing.pem"
+   ```
+
+   Keep an offline copy (a password manager), then delete the `.pem`. **If the
+   key is lost, installed copies can only be updated by downloading the
+   installer by hand.** To change keys: ship a release that lists the old and
+   the new public key, then sign later releases with the new key.
+
+3. **Code signing (optional, not set up).** No certificate exists yet, so
    builds are unsigned and Windows SmartScreen warns on first run. To sign,
    add two repository secrets and nothing else changes:
    - `CSC_LINK`: the code-signing certificate as a base64-encoded `.pfx`
@@ -80,7 +105,12 @@ before uploading and again on the published assets.
    What `verify-release.cjs` proves is that the four files agree with each
    other, not that they were built from untampered code: an install script in
    the build job could still change the installer and regenerate `latest.yml`.
-   Only signing the installer (security finding U-1) closes that.
+   After verifying, `publish` signs the installer for the app's own update
+   check (`scripts/sign-update.mts`). That stops anyone who can only write
+   releases (a stolen GitHub token, an install script) from shipping an
+   update. It cannot vouch for a tampered build, because the build's output is
+   what gets signed; Authenticode signing in an isolated job would narrow that
+   further.
    better-sqlite3: CI's `npm ci` compiles it (Visual Studio is on the runner),
    and a compiled `build/Release` binary is loaded in preference to the
    prebuilt one in `prebuilds/`; both are Node-API, so either works in Electron.
@@ -105,6 +135,13 @@ npm run build:win
 node scripts/verify-release.cjs
 ```
 
+then sign (installed copies refuse an unsigned update), with the key file
+read into the environment for that one command:
+
+```bash
+DF_UPDATE_SIGNING_KEY="$(cat /path/to/diskframe-update-signing.pem)" node scripts/sign-update.mts dist
+```
+
 then `gh release create vX.Y.Z --draft` with the four files from `dist/`.
 `build:win` passes `--publish never`; building never uploads anything.
 
@@ -113,8 +150,10 @@ then `gh release create vX.Y.Z --draft` with the four files from `dist/`.
 `DF_UPDATE_FEED=<url>` points the updater at any folder that serves a
 `latest.yml`, instead of GitHub. `scratch/perf/updfeed.js` serves one for a
 pretend version (optionally with a wrong checksum, or slowly), and
-`scratch/perf/_upd.js` drives the notice through it. In an unpackaged run a
-download is verified but never installed. With a packaged build, force-kill it
+`scratch/perf/_upd.js` drives the notice through it. A download is installable
+only with a valid signature, so a test feed needs a build that lists a test
+public key, and its `latest.yml` signed with that key (never the real one).
+In an unpackaged run a download is verified but never installed. With a packaged build, force-kill it
 afterwards rather than closing it (closing installs the download) and delete
 `%LOCALAPPDATA%\diskframe-updater\pending`.
 

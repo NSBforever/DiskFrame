@@ -106,3 +106,21 @@ test('the draft release is created by a job that does not install packages', () 
   assert.ok(builders.length >= 1)
   for (const b of builders) assert.match(b.body, /contents:\s*read/)
 })
+
+// Security finding U-1: the update-signing key reaches only the job that runs
+// no npm, the draft is signed before it exists, and the public assets are
+// checked again after publishing.
+test('only the publish job gets the signing key, and it signs before creating the draft', () => {
+  const release = workflows.find((w) => w.file === 'release.yml')
+  const jobs = jobsOf(release?.text ?? '')
+  assert.deepEqual(
+    workflows.flatMap(({ file, text }) => jobsOf(text).filter((j) => /DF_UPDATE_SIGNING_KEY/.test(j.body)).map((j) => `${file}:${j.name}`)),
+    ['release.yml:publish']
+  )
+  const publish = jobs.find((j) => j.name === 'publish')?.body ?? ''
+  const signAt = publish.indexOf('node scripts/sign-update.mts dist')
+  assert.ok(signAt > 0 && signAt < publish.indexOf('gh release create'), 'signed before the draft is created')
+  assert.match(publish, /environment:\s*release/)
+  const published = jobs.find((j) => j.name === 'published')?.body ?? ''
+  assert.match(published, /node scripts\/sign-update\.mts published --check/)
+})

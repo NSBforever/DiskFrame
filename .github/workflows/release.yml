@@ -108,6 +108,19 @@ jobs:
       - name: Verify the release files
         run: node scripts/verify-release.cjs dist
 
+      # Installed copies refuse an update without DiskFrame's signature
+      # (src/main/updateSignature.ts). The key is a secret of the `release`
+      # environment, so only this job sees it. No key, or a key the app does
+      # not list, fails here rather than shipping an update nobody can install.
+      - name: Sign the update
+        env:
+          DF_UPDATE_SIGNING_KEY: ${{ secrets.DF_UPDATE_SIGNING_KEY }}
+        run: node scripts/sign-update.mts dist
+      - name: Verify the signed release files
+        run: |
+          node scripts/verify-release.cjs dist
+          node scripts/sign-update.mts dist --check
+
       - name: Create the draft release
         shell: bash
         env:
@@ -148,4 +161,6 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
         run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir published
       - name: Verify what users will get
-        run: node scripts/verify-release.cjs published
+        run: |
+          node scripts/verify-release.cjs published
+          node scripts/sign-update.mts published --check

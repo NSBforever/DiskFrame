@@ -1,6 +1,8 @@
 import { app, ipcMain, shell, type BrowserWindow } from 'electron'
 import { autoUpdater } from 'electron-updater'
+import { rm } from 'node:fs/promises'
 import { releaseNotesText, releaseUrl, type UpdateMode, type UpdateState } from './updateState'
+import { SIGNATURE_FIELD, UPDATE_PUBLIC_KEYS, sha512File, verifyUpdate } from './updateSignature'
 
 /**
  * Updates from GitHub Releases (electron-builder's `publish: github`).
@@ -16,8 +18,10 @@ import { releaseNotesText, releaseUrl, type UpdateMode, type UpdateState } from 
  *   off     no checks unless the user presses "Check for updates".
  *
  * electron-updater verifies the download against the SHA-512 in the release's
- * latest.yml before it will install it, and resumes or restarts an interrupted
- * download on the next attempt. Nothing about the user's files is sent: the
+ * latest.yml, and resumes or restarts an interrupted download on the next
+ * attempt. Then DiskFrame hashes the file itself and checks the release's
+ * Ed25519 signature (updateSignature.ts): without a valid one the download is
+ * deleted and nothing is installed, not even on quit. Nothing about the user's files is sent: the
  * request is this repository's public release metadata, no account needed.
  *
  * The portable exe can check and announce, but cannot replace itself: for it
@@ -133,8 +137,28 @@ export function initUpdates(opts: UpdaterOptions): void {
     if (state.phase === 'downloading') set({ percent: Math.max(0, Math.min(100, p.percent)) })
   })
   autoUpdater.on('update-downloaded', (i) => {
-    log(`updates: ${i.version} downloaded and verified`)
-    set({ phase: 'ready', version: i.version, percent: 100, error: undefined })
+    // electron-updater attaches its install-on-quit hook right after this event
+    // and reads autoInstallOnAppQuit again when the app quits. Turn it off on
+    // the next tick (after the hook exists) until the signature checks out.
+    process.nextTick(() => {
+      autoUpdater.autoInstallOnAppQuit = false
+    })
+    const signature = (i as unknown as Record<string, unknown>)[SIGNATURE_FIELD]
+    void sha512File(i.downloadedFile)
+      .then((sha) => verifyUpdate(UPDATE_PUBLIC_KEYS, i.version, sha, signature))
+      .catch(() => false)
+      .then((ok) => {
+        if (!ok) {
+          log(`updates: ${i.version} refused: no valid DiskFrame signature; download deleted`)
+          failedVersion = i.version
+          void rm(i.downloadedFile, { force: true }).catch(() => {})
+          set({ phase: 'error', error: 'the update could not be verified as coming from DiskFrame, so it was discarded.' })
+          return
+        }
+        log(`updates: ${i.version} downloaded; checksum and signature verified`)
+        autoUpdater.autoInstallOnAppQuit = app.isPackaged
+        set({ phase: 'ready', version: i.version, percent: 100, error: undefined })
+      })
   })
 
   const check = async (): Promise<UpdateState> => {
