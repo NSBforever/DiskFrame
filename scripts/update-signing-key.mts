@@ -10,7 +10,7 @@
 //   3. keep an offline copy (password manager); then delete the .pem from disk
 // Losing the private key means installed copies can only be updated by hand.
 import { generateKeyPairSync } from 'node:crypto'
-import { writeFileSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { dirname, relative, resolve, isAbsolute } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -21,6 +21,9 @@ export function makeSigningKey(file: string): string {
   const rel = relative(REPO, out)
   if (!rel.startsWith('..') && !isAbsolute(rel))
     throw new Error('Write the private key outside the repository, never inside it')
+  for (const f of [out, `${out}.pub.txt`]) {
+    if (existsSync(f)) throw new Error(`${f} exists: refusing to overwrite a signing key`)
+  }
   const { privateKey, publicKey } = generateKeyPairSync('ed25519')
   const pub = publicKey.export({ type: 'spki', format: 'der' }).toString('base64')
   try {

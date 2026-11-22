@@ -59,6 +59,25 @@ before uploading and again on the published assets.
    installer by hand.** To change keys: ship a release that lists the old and
    the new public key, then sign later releases with the new key.
 
+   **Protect the `release` environment before adding the secret** (Settings →
+   Environments → `release`): add yourself as a required reviewer, and under
+   deployment branches and tags allow only tags matching `v*`. Without that,
+   anyone who can push a tag runs code that holds the key. Also add a tag
+   ruleset so only you can create `v*` tags.
+
+   Recommended: make a second key the same way, add its public key to
+   `UPDATE_PUBLIC_KEYS` too, and keep that private key offline only (not in
+   GitHub). There is no revocation: if the signing key ever leaks, every
+   installed copy accepts it until it updates to a release that drops it, and
+   only a release signed with a key the attacker does not have can do that
+   cleanly. The offline key is that release's key.
+
+   Rollout: copies installed before the first signed release do not check
+   anything; the update into that release is still protected only by
+   `latest.yml`'s checksum. Every update after it is checked. A signed
+   release can still be re-served later by someone with write access to the
+   releases, but only if it is newer than what a copy has installed.
+
 3. **Code signing (optional, not set up).** No certificate exists yet, so
    builds are unsigned and Windows SmartScreen warns on first run. To sign,
    add two repository secrets and nothing else changes:

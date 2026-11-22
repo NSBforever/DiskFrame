@@ -7,7 +7,13 @@ import { createHash, generateKeyPairSync } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { UPDATE_PUBLIC_KEYS, sha512File, signUpdate, verifyUpdate } from './updateSignature.ts'
+import {
+  UPDATE_PUBLIC_KEYS,
+  sha512File,
+  sha512FileSync,
+  signUpdate,
+  verifyUpdate
+} from './updateSignature.ts'
 import { signReleaseDir } from '../../scripts/sign-update.mts'
 import { makeSigningKey } from '../../scripts/update-signing-key.mts'
 
@@ -25,6 +31,11 @@ test('makeSigningKey writes the private key outside the repo, never overwrites, 
       true
     )
     assert.throws(() => makeSigningKey(out), /exists/, 'never overwrites a key')
+    // A stray .pub.txt alone must not leave a fresh private key behind it.
+    const lone = join(dir, 'second.pem')
+    writeFileSync(`${lone}.pub.txt`, 'old\n')
+    assert.throws(() => makeSigningKey(lone), /exists/)
+    assert.throws(() => readFileSync(lone), /ENOENT/, 'no private key written')
     assert.throws(() => makeSigningKey(join(process.cwd(), 'key.pem')), /outside the repository/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -103,6 +114,8 @@ test('sha512File hashes the whole file like electron-updater does (base64)', asy
     const data = Buffer.alloc(3 * 1024 * 1024 + 17, 7)
     writeFileSync(f, data)
     assert.equal(await sha512File(f), createHash('sha512').update(data).digest('base64'))
+    // The synchronous form re-checks the installer at quit, where nothing async runs.
+    assert.equal(sha512FileSync(f), await sha512File(f))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

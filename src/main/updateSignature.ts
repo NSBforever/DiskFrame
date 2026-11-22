@@ -1,5 +1,5 @@
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { closeSync, createReadStream, openSync, readSync } from 'node:fs'
 
 /**
  * Update signing (security finding U-1).
@@ -63,4 +63,18 @@ export function sha512File(path: string): Promise<string> {
       .on('data', (c) => h.update(c))
       .on('end', () => resolve(h.digest('base64')))
   })
+}
+
+/** The same hash, synchronously: the installer is re-checked at quit, where nothing async can run. */
+export function sha512FileSync(path: string): string {
+  const h = createHash('sha512')
+  const buf = Buffer.allocUnsafe(1 << 20)
+  const fd = openSync(path, 'r')
+  try {
+    let n: number
+    while ((n = readSync(fd, buf, 0, buf.length, null)) > 0) h.update(buf.subarray(0, n))
+  } finally {
+    closeSync(fd)
+  }
+  return h.digest('base64')
 }
