@@ -19,13 +19,18 @@ const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export function makeSigningKey(file: string): string {
   const out = resolve(file)
   const rel = relative(REPO, out)
-  if (!rel.startsWith('..') && !isAbsolute(rel)) throw new Error('Write the private key outside the repository, never inside it')
+  if (!rel.startsWith('..') && !isAbsolute(rel))
+    throw new Error('Write the private key outside the repository, never inside it')
   const { privateKey, publicKey } = generateKeyPairSync('ed25519')
   const pub = publicKey.export({ type: 'spki', format: 'der' }).toString('base64')
   try {
-    writeFileSync(out, privateKey.export({ type: 'pkcs8', format: 'pem' }), { flag: 'wx', mode: 0o600 })
+    writeFileSync(out, privateKey.export({ type: 'pkcs8', format: 'pem' }), {
+      flag: 'wx',
+      mode: 0o600
+    })
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(`${out} exists: refusing to overwrite a signing key`)
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST')
+      throw new Error(`${out} exists: refusing to overwrite a signing key`)
     throw err
   }
   writeFileSync(`${out}.pub.txt`, pub + '\n', { flag: 'wx' })

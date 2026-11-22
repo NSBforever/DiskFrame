@@ -20,7 +20,10 @@ test('makeSigningKey writes the private key outside the repo, never overwrites, 
     assert.match(readFileSync(out, 'utf8'), /^-----BEGIN PRIVATE KEY-----/)
     assert.equal(readFileSync(`${out}.pub.txt`, 'utf8').trim(), pub)
     const sha = createHash('sha512').update('x').digest('base64')
-    assert.equal(verifyUpdate([pub], '1.0.0', sha, signUpdate(readFileSync(out, 'utf8'), '1.0.0', sha)), true)
+    assert.equal(
+      verifyUpdate([pub], '1.0.0', sha, signUpdate(readFileSync(out, 'utf8'), '1.0.0', sha)),
+      true
+    )
     assert.throws(() => makeSigningKey(out), /exists/, 'never overwrites a key')
     assert.throws(() => makeSigningKey(join(process.cwd(), 'key.pem')), /outside the repository/)
   } finally {
@@ -45,7 +48,11 @@ test('a signature made with the release key verifies', () => {
 test('a signature is bound to its version and its file', () => {
   const k = keys()
   const sig = signUpdate(k.priv, '1.7.0', SHA)
-  assert.equal(verifyUpdate([k.pub], '9.9.9', SHA, sig), false, 'old installer relabelled as a newer version')
+  assert.equal(
+    verifyUpdate([k.pub], '9.9.9', SHA, sig),
+    false,
+    'old installer relabelled as a newer version'
+  )
   const other = createHash('sha512').update('something else').digest('base64')
   assert.equal(verifyUpdate([k.pub], '1.7.0', other, sig), false, 'different installer')
 })
@@ -56,14 +63,30 @@ test('anything but a valid signature from a listed key is refused', () => {
   const sig = signUpdate(k.priv, '1.7.0', SHA)
   assert.equal(verifyUpdate([stranger.pub], '1.7.0', SHA, sig), false, 'key not built into the app')
   assert.equal(verifyUpdate([], '1.7.0', SHA, sig), false, 'no keys: fail closed')
-  assert.equal(verifyUpdate([k.pub], '1.7.0', SHA, signUpdate(stranger.priv, '1.7.0', SHA)), false, 'signed by someone else')
+  assert.equal(
+    verifyUpdate([k.pub], '1.7.0', SHA, signUpdate(stranger.priv, '1.7.0', SHA)),
+    false,
+    'signed by someone else'
+  )
   const flipped = Buffer.from(sig, 'base64')
   flipped[0] ^= 1
-  assert.equal(verifyUpdate([k.pub], '1.7.0', SHA, flipped.toString('base64')), false, 'tampered signature')
+  assert.equal(
+    verifyUpdate([k.pub], '1.7.0', SHA, flipped.toString('base64')),
+    false,
+    'tampered signature'
+  )
   for (const bad of [undefined, null, '', 42, {}, 'not base64!', 'AAAA']) {
-    assert.equal(verifyUpdate([k.pub], '1.7.0', SHA, bad), false, `signature ${JSON.stringify(bad)}`)
+    assert.equal(
+      verifyUpdate([k.pub], '1.7.0', SHA, bad),
+      false,
+      `signature ${JSON.stringify(bad)}`
+    )
   }
-  assert.equal(verifyUpdate(['garbage', k.pub], '1.7.0', SHA, sig), true, 'a broken entry does not stop a good key')
+  assert.equal(
+    verifyUpdate(['garbage', k.pub], '1.7.0', SHA, sig),
+    true,
+    'a broken entry does not stop a good key'
+  )
 })
 
 test('a second key can be added ahead of a key change', () => {
@@ -112,7 +135,10 @@ test('signReleaseDir adds a signature the app accepts, once', async () => {
     const lines = yml.split('\n').filter((l) => l.startsWith('diskframeSignature: '))
     assert.equal(lines.length, 1)
     const sha = await sha512File(join(r.dir, 'diskframe-1.7.0-setup.exe'))
-    assert.equal(verifyUpdate([k.pub], '1.7.0', sha, lines[0].slice('diskframeSignature: '.length)), true)
+    assert.equal(
+      verifyUpdate([k.pub], '1.7.0', sha, lines[0].slice('diskframeSignature: '.length)),
+      true
+    )
     assert.match(yml, /^version: 1\.7\.0$/m, 'the rest of latest.yml is untouched')
   } finally {
     rmSync(r.dir, { recursive: true, force: true })
@@ -124,10 +150,23 @@ test('signReleaseDir fails closed: no key, or a key the app would not accept', a
   const other = keys()
   const r = releaseDir('1.7.0')
   try {
-    await assert.rejects(signReleaseDir(r.dir, 'diskframe', '1.7.0', '', [k.pub]), /DF_UPDATE_SIGNING_KEY/)
-    await assert.rejects(signReleaseDir(r.dir, 'diskframe', '1.7.0', k.priv, []), /no update public key/i)
-    await assert.rejects(signReleaseDir(r.dir, 'diskframe', '1.7.0', other.priv, [k.pub]), /does not match/)
-    assert.doesNotMatch(readFileSync(r.latest, 'utf8'), /diskframeSignature/, 'nothing written on failure')
+    await assert.rejects(
+      signReleaseDir(r.dir, 'diskframe', '1.7.0', '', [k.pub]),
+      /DF_UPDATE_SIGNING_KEY/
+    )
+    await assert.rejects(
+      signReleaseDir(r.dir, 'diskframe', '1.7.0', k.priv, []),
+      /no update public key/i
+    )
+    await assert.rejects(
+      signReleaseDir(r.dir, 'diskframe', '1.7.0', other.priv, [k.pub]),
+      /does not match/
+    )
+    assert.doesNotMatch(
+      readFileSync(r.latest, 'utf8'),
+      /diskframeSignature/,
+      'nothing written on failure'
+    )
   } finally {
     rmSync(r.dir, { recursive: true, force: true })
   }

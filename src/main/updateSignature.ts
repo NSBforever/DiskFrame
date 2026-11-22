@@ -29,11 +29,18 @@ export function updateMessage(version: string, sha512: string): Buffer {
 }
 
 export function signUpdate(privateKeyPem: string, version: string, sha512: string): string {
-  return sign(null, updateMessage(version, sha512), createPrivateKey(privateKeyPem)).toString('base64')
+  return sign(null, updateMessage(version, sha512), createPrivateKey(privateKeyPem)).toString(
+    'base64'
+  )
 }
 
 /** True only for a well-formed Ed25519 signature by one of `publicKeys`. Never throws. */
-export function verifyUpdate(publicKeys: readonly string[], version: string, sha512: string, signature: unknown): boolean {
+export function verifyUpdate(
+  publicKeys: readonly string[],
+  version: string,
+  sha512: string,
+  signature: unknown
+): boolean {
   if (typeof signature !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(signature)) return false
   const message = updateMessage(version, sha512)
   const sig = Buffer.from(signature, 'base64')
