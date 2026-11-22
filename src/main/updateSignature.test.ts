@@ -140,10 +140,11 @@ function releaseDir(version: string): { dir: string; latest: string } {
 
 test('signReleaseDir adds a signature the app accepts, once', async () => {
   const k = keys()
+  const recovery = keys()
   const r = releaseDir('1.7.0')
   try {
-    await signReleaseDir(r.dir, 'diskframe', '1.7.0', k.priv, [k.pub])
-    await signReleaseDir(r.dir, 'diskframe', '1.7.0', k.priv, [k.pub]) // re-run replaces, never duplicates
+    await signReleaseDir(r.dir, 'diskframe', '1.7.0', k.priv, [k.pub, recovery.pub])
+    await signReleaseDir(r.dir, 'diskframe', '1.7.0', k.priv, [k.pub, recovery.pub]) // re-run replaces, never duplicates
     const yml = readFileSync(r.latest, 'utf8')
     const lines = yml.split('\n').filter((l) => l.startsWith('diskframeSignature: '))
     assert.equal(lines.length, 1)
@@ -153,6 +154,44 @@ test('signReleaseDir adds a signature the app accepts, once', async () => {
       true
     )
     assert.match(yml, /^version: 1\.7\.0$/m, 'the rest of latest.yml is untouched')
+  } finally {
+    rmSync(r.dir, { recursive: true, force: true })
+  }
+})
+
+// Recovery: the primary key leaks. A release signed with the OFFLINE recovery
+// key is accepted by every copy that trusts [primary, recovery]; that release
+// ships the key set [recovery, new primary], after which the leaked key is
+// refused and the new one accepted.
+test('a recovery-signed release is accepted, and after rotation the leaked key is refused', async () => {
+  const primary = keys()
+  const recovery = keys()
+  const next = keys()
+  const bridgeApp = [primary.pub, recovery.pub]
+  const rotatedApp = [recovery.pub, next.pub]
+  const r = releaseDir('1.8.0')
+  try {
+    await signReleaseDir(r.dir, 'diskframe', '1.8.0', recovery.priv, rotatedApp)
+    const sha = await sha512File(join(r.dir, 'diskframe-1.8.0-setup.exe'))
+    const sig = readFileSync(r.latest, 'utf8').match(/^diskframeSignature: (.+)$/m)?.[1]
+    assert.equal(
+      verifyUpdate(bridgeApp, '1.8.0', sha, sig),
+      true,
+      'copies on the old key set take the recovery release'
+    )
+    assert.equal(verifyUpdate(rotatedApp, '1.8.0', sha, sig), true)
+    const leaked = signUpdate(primary.priv, '1.9.0', sha)
+    assert.equal(
+      verifyUpdate(bridgeApp, '1.9.0', sha, leaked),
+      true,
+      'before recovery the leaked key still works'
+    )
+    assert.equal(
+      verifyUpdate(rotatedApp, '1.9.0', sha, leaked),
+      false,
+      'after recovery it is refused'
+    )
+    assert.equal(verifyUpdate(rotatedApp, '1.9.0', sha, signUpdate(next.priv, '1.9.0', sha)), true)
   } finally {
     rmSync(r.dir, { recursive: true, force: true })
   }
@@ -172,8 +211,15 @@ test('signReleaseDir fails closed: no key, or a key the app would not accept', a
       /no update public key/i
     )
     await assert.rejects(
-      signReleaseDir(r.dir, 'diskframe', '1.7.0', other.priv, [k.pub]),
+      signReleaseDir(r.dir, 'diskframe', '1.7.0', other.priv, [k.pub, keys().pub]),
       /does not match/
+    )
+    // No release ships before the app also trusts an offline recovery key.
+    await assert.rejects(signReleaseDir(r.dir, 'diskframe', '1.7.0', k.priv, [k.pub]), /recovery/i)
+    await assert.rejects(
+      signReleaseDir(r.dir, 'diskframe', '1.7.0', k.priv, [k.pub, k.pub]),
+      /recovery/i,
+      'the same key twice is not a recovery key'
     )
     assert.doesNotMatch(
       readFileSync(r.latest, 'utf8'),

@@ -49,6 +49,12 @@ export async function signReleaseDir(
     throw new Error(
       'No update public key is built into the app (src/main/updateSignature.ts): run scripts/update-signing-key.mts first'
     )
+  // Without a second, offline key already trusted by installed copies, a lost
+  // or leaked signing key could never be replaced by a signed update.
+  if (new Set(publicKeys).size < 2)
+    throw new Error(
+      'The app must trust a signing key AND an offline recovery key (UPDATE_PUBLIC_KEYS) before any release is signed'
+    )
   const { yml, latestPath, sha } = await installer(dir, name, version)
   const sig = signUpdate(privateKeyPem, version, sha)
   if (!verifyUpdate(publicKeys, version, sha, sig)) {

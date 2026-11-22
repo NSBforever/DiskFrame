@@ -11,12 +11,18 @@ import { closeSync, createReadStream, openSync, readSync } from 'node:fs'
  * key, the signature travels in latest.yml (`diskframeSignature`), and the
  * app installs an update only if one of the public keys below verifies it.
  *
- * Only PUBLIC keys live here (base64 SPKI DER). The private key exists only as
- * the `DF_UPDATE_SIGNING_KEY` secret of the protected `release` environment
- * and in the owner's offline backup: scripts/update-signing-key.mts makes the
- * pair. To change keys, ship a release that lists the new key next to the old
- * one before signing with the new key. If the private key is lost, installed
- * copies can only be updated by downloading the installer by hand.
+ * Only PUBLIC keys live here (base64 SPKI DER), in two roles, each made with
+ * scripts/update-signing-key.mts:
+ *   1. the signing key: its private half is only the `DF_UPDATE_SIGNING_KEY`
+ *      secret of the protected `release` environment (plus an offline backup);
+ *   2. the recovery key: its private half is ONLY offline, never in GitHub.
+ *      It signs the one release that replaces a lost or leaked signing key.
+ * sign-update.mts refuses to sign while fewer than two keys are listed.
+ * Rotation: a release signed with a trusted key ships the new list (e.g.
+ * [recovery, new signing key]); from then on the dropped key is refused.
+ * The first release containing this file is the bridge: copies older than it
+ * check nothing; from it on, every update must carry a valid signature.
+ * See docs/RELEASING.md "Update signing".
  */
 export const UPDATE_PUBLIC_KEYS: readonly string[] = []
 

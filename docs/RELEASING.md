@@ -39,44 +39,61 @@ before uploading and again on the published assets.
    `diskframeSignature` from a key listed in `UPDATE_PUBLIC_KEYS`
    (`src/main/updateSignature.ts`). The `publish` job signs with the
    `DF_UPDATE_SIGNING_KEY` secret of the `release` environment and fails if
-   that secret is missing or does not match a listed key. Set it up once, on
-   your own PC:
+   that secret is missing, does not match a listed key, or if fewer than two
+   keys are listed.
 
-   ```bash
-   node scripts/update-signing-key.mts "%USERPROFILE%\Documents\diskframe-update-signing.pem"
-   ```
+   **Two keys, two roles.** Both public keys go into `UPDATE_PUBLIC_KEYS`
+   before the first signed release; installed copies trust both equally.
 
-   It prints only the public key. Put that into `UPDATE_PUBLIC_KEYS` and commit
-   it. Store the private key as the environment secret (this reads the file;
-   the key never appears on screen):
+   | Key | Private half lives | Used for |
+   |---|---|---|
+   | signing key | `DF_UPDATE_SIGNING_KEY` secret of the `release` environment, plus an offline backup | every release |
+   | recovery key | offline only (password manager / USB), never in GitHub | only the release that replaces a lost or leaked signing key |
 
-   ```bash
-   gh secret set DF_UPDATE_SIGNING_KEY --env release < "%USERPROFILE%\Documents\diskframe-update-signing.pem"
-   ```
+   Set up once, in this order:
+   1. Protect the environment first (Settings → Environments → `release`):
+      yourself as required reviewer; deployment branches and tags: only tags
+      matching `v*`. Add a tag ruleset so only you create `v*` tags. Without
+      this, anyone who can push a tag runs code that holds the key.
+   2. Make both keys on your own PC, outside this repository and outside
+      OneDrive. Each command prints only the public key:
 
-   Keep an offline copy (a password manager), then delete the `.pem`. **If the
-   key is lost, installed copies can only be updated by downloading the
-   installer by hand.** To change keys: ship a release that lists the old and
-   the new public key, then sign later releases with the new key.
+      ```bash
+      node scripts/update-signing-key.mts "%USERPROFILE%\Documents\df-update-signing.pem"
+      node scripts/update-signing-key.mts "%USERPROFILE%\Documents\df-update-recovery.pem"
+      ```
 
-   **Protect the `release` environment before adding the secret** (Settings →
-   Environments → `release`): add yourself as a required reviewer, and under
-   deployment branches and tags allow only tags matching `v*`. Without that,
-   anyone who can push a tag runs code that holds the key. Also add a tag
-   ruleset so only you can create `v*` tags.
+   3. Put both public keys into `UPDATE_PUBLIC_KEYS` (signing first) and commit.
+   4. Store only the signing key in GitHub (the file is read, never shown):
 
-   Recommended: make a second key the same way, add its public key to
-   `UPDATE_PUBLIC_KEYS` too, and keep that private key offline only (not in
-   GitHub). There is no revocation: if the signing key ever leaks, every
-   installed copy accepts it until it updates to a release that drops it, and
-   only a release signed with a key the attacker does not have can do that
-   cleanly. The offline key is that release's key.
+      ```bash
+      gh secret set DF_UPDATE_SIGNING_KEY --env release < "%USERPROFILE%\Documents\df-update-signing.pem"
+      ```
 
-   Rollout: copies installed before the first signed release do not check
-   anything; the update into that release is still protected only by
-   `latest.yml`'s checksum. Every update after it is checked. A signed
-   release can still be re-served later by someone with write access to the
-   releases, but only if it is newer than what a copy has installed.
+   5. Copy both `.pem` files to offline storage, then delete them from disk.
+
+   **Planned rotation** (no compromise): ship a release, signed with the
+   current key, whose list adds the new signing key. Change the secret to the
+   new key. A later release drops the old public key.
+
+   **Recovery** (signing key lost or leaked): there is no revocation, so act at
+   once. Build a release whose list is `[recovery, new signing key]`, sign it
+   by hand with the recovery key (`DF_UPDATE_SIGNING_KEY="$(cat recovery.pem)"
+   node scripts/sign-update.mts dist`), publish it, and put the new signing key
+   in the secret. Copies that install it refuse the old key from then on.
+   Until they update, a leaked key still works against them. Then make a new
+   recovery key and ship its public key in the next release.
+
+   **The bridge release and when verification becomes mandatory.** The bridge
+   is the first published release built from code that contains
+   `src/main/updateSignature.ts`. It must itself be signed (the workflow
+   insists). Copies on 1.5.0 or anything older have no check: they take the
+   bridge like any update, protected only by `latest.yml`'s checksum, and
+   ignore the `diskframeSignature` line. From the bridge on there is no grace
+   period and no switch: every later update must carry a valid signature, or
+   it is deleted and not installed. A signed release can still be re-served
+   later by someone with write access to the releases, but only if it is newer
+   than what a copy has installed.
 
 3. **Code signing (optional, not set up).** No certificate exists yet, so
    builds are unsigned and Windows SmartScreen warns on first run. To sign,

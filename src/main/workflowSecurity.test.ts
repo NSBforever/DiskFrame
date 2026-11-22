@@ -117,6 +117,15 @@ test('only the publish job gets the signing key, and it signs before creating th
     workflows.flatMap(({ file, text }) => jobsOf(text).filter((j) => /DF_UPDATE_SIGNING_KEY/.test(j.body)).map((j) => `${file}:${j.name}`)),
     ['release.yml:publish']
   )
+  // Environment secrets reach only jobs that declare the environment.
+  assert.deepEqual(
+    workflows.flatMap(({ file, text }) =>
+      jobsOf(text)
+        .filter((j) => /^\s{4}environment:/m.test(j.body))
+        .map((j) => `${file}:${j.name}`)
+    ),
+    ['release.yml:publish']
+  )
   const publish = jobs.find((j) => j.name === 'publish')?.body ?? ''
   const signAt = publish.indexOf('node scripts/sign-update.mts dist')
   assert.ok(signAt > 0 && signAt < publish.indexOf('gh release create'), 'signed before the draft is created')
