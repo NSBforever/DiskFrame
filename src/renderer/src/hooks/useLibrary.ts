@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ScannedFile } from '../App'
-import { pickEvictionVictim, reconcileCacheVersion, removeResidentRows } from '../../../main/pageCache'
+import { pickEvictionVictim, rollCacheVersion, removeResidentRows } from '../../../main/pageCache'
 import { COMPACT_EXTS } from '../../../main/libraryQuery'
 import { resolveAnchorRow, type GalleryAnchor } from '../../../main/galleryAnchor'
 
@@ -156,9 +156,15 @@ export function useLibrary(
   const pagesRef = useRef(new Map<number, ScannedFile[]>())
   const inFlightRef = useRef(new Set<number>())
   // Catalogue fingerprint the resident pages were read at. Pages read against a
-  // different one are from a different snapshot and may overlap, so the cache is
-  // emptied rather than mixed - see reconcileCacheVersion.
+  // different one are from a different snapshot and may overlap, so they are
+  // not mixed with the new ones - see rollCacheVersion.
   const cacheVersionRef = useRef<string | null>(null)
+  // Pages from before the last version change, drawn only where the fresh copy
+  // has not arrived yet, so a moving catalogue never blanks the screen.
+  const staleRef = useRef(new Map<number, ScannedFile[]>())
+  // fetchPage re-requests the visible window after a version change; it reaches
+  // itself through this ref rather than its own (stale-closure) binding.
+  const fetchPageRef = useRef<(pageIndex: number) => void>(() => {})
   // Page window the grid last asked for. Drives eviction so a page that is
   // on screen is never the one thrown away.
   const wantRef = useRef({ first: 0, last: 0 })
@@ -185,6 +191,7 @@ export function useLibrary(
 
   const resetCaches = useCallback(() => {
     pagesRef.current.clear()
+    staleRef.current.clear()
     inFlightRef.current.clear()
     // Nothing is resident, so the next page to arrive sets the version rather
     // than being compared against the version of pages that no longer exist.
@@ -272,13 +279,19 @@ export function useLibrary(
           if (generation !== generationRef.current) return
           // Keep the resident set to one snapshot of the catalogue. Without
           // this, a page read before a discovery commit and one read after it
-          // can both hold the same file, and the grid draws it twice.
-          cacheVersionRef.current = reconcileCacheVersion(
+          // can both hold the same file, and the grid draws it twice. The
+          // outgoing pages stay drawable as a fallback and are read again.
+          const roll = rollCacheVersion(
             pagesRef.current,
+            staleRef.current,
             cacheVersionRef.current,
-            res.version
+            res.version,
+            wantRef.current
           )
+          cacheVersionRef.current = roll.version
           pagesRef.current.set(pageIndex, res.rows as ScannedFile[])
+          staleRef.current.delete(pageIndex)
+          for (const p of roll.refetch) if (p !== pageIndex) fetchPageRef.current(p)
           // Evict whatever is furthest from the window the grid last asked for.
           //
           // This used to evict in insertion order on the assumption that the
@@ -304,10 +317,13 @@ export function useLibrary(
     },
     [scheduleRender]
   )
+  fetchPageRef.current = fetchPage
 
   const getRow = useCallback((index: number): ScannedFile | undefined => {
     const pageIndex = Math.floor(index / PAGE_SIZE)
-    const page = pagesRef.current.get(pageIndex)
+    // A fresh page if there is one, else the same page from before the last
+    // catalogue change while its fresh copy is on the way.
+    const page = pagesRef.current.get(pageIndex) ?? staleRef.current.get(pageIndex)
     if (!page) return undefined
     return page[index - pageIndex * PAGE_SIZE]
   }, [])

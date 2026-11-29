@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { pickEvictionVictim, reconcileCacheVersion, removeResidentRows } from './pageCache.ts'
+import { pickEvictionVictim, rollCacheVersion, removeResidentRows } from './pageCache.ts'
 
 test('evicts the page furthest from the wanted window', () => {
   assert.equal(pickEvictionVictim([0, 5, 10, 11, 12], 10, 12), 0)
@@ -33,26 +33,59 @@ test('a thumbnail landing must not invalidate the page cache', () => {
     [0, ['a']],
     [1, ['b']]
   ])
-  assert.equal(reconcileCacheVersion(pages, '7', '7'), '7')
+  const stale = new Map<number, string[]>()
+  const r = rollCacheVersion(pages, stale, '7', '7', { first: 0, last: 3 })
+  assert.equal(r.version, '7')
   assert.equal(pages.size, 2, 'an unchanged version must keep every resident page')
+  assert.deepEqual(r.refetch, [], 'nothing to read again when nothing changed')
+  assert.equal(stale.size, 0)
 })
 
-test('pages read against a different catalogue are dropped, not mixed', () => {
+test('pages read against a different catalogue are not mixed with the new one', () => {
   // Discovery committed between two page reads, so the pages already held
   // describe a different set of rows and may overlap the new one. Keeping both
-  // is what put one file at two indices.
+  // as resident pages is what put one file at two indices.
   const pages = new Map<number, string[]>([
     [0, ['a']],
     [1, ['b']]
   ])
-  assert.equal(reconcileCacheVersion(pages, '7', '8'), '8')
-  assert.equal(pages.size, 0, 'a changed version must empty the stale resident set')
+  const r = rollCacheVersion(pages, new Map(), '7', '8', { first: 0, last: 1 })
+  assert.equal(r.version, '8')
+  assert.equal(pages.size, 0, 'a changed version must empty the resident set')
 })
 
-test('the first page to arrive sets the version without discarding itself', () => {
+test('a changed catalogue keeps the screen drawn and asks for it again', () => {
+  // The regression: background work (a reconcile, a date backfill) moves the
+  // catalogue version every few hundred ms. Each arriving page emptied every
+  // other page, nothing re-requested them - the grid only asks when the visible
+  // range changes - and a whole drive sat on blank skeleton tiles.
+  const pages = new Map<number, string[]>([
+    [3, ['c']],
+    [4, ['d']],
+    [5, ['e']]
+  ])
+  const stale = new Map<number, string[]>()
+  const r = rollCacheVersion(pages, stale, '7', '8', { first: 3, last: 5 })
+  assert.deepEqual(r.refetch, [3, 4, 5], 'every page of the wanted window is read again')
+  assert.deepEqual([...stale.keys()].sort(), [3, 4, 5], 'the old rows stay available until fresh ones arrive')
+  assert.deepEqual(stale.get(4), ['d'])
+})
+
+test('old rows outside the wanted window are not kept', () => {
+  const pages = new Map<number, string[]>([
+    [0, ['a']],
+    [9, ['z']]
+  ])
+  const stale = new Map<number, string[]>([[20, ['old']]])
+  rollCacheVersion(pages, stale, '7', '8', { first: 8, last: 10 })
+  assert.deepEqual([...stale.keys()], [9], 'only pages the grid may still draw are kept as fallback')
+})
+
+test('the first page to arrive sets the version without discarding anything', () => {
   const pages = new Map<number, string[]>()
-  assert.equal(reconcileCacheVersion(pages, null, '3'), '3')
-  assert.equal(pages.size, 0)
+  const r = rollCacheVersion(pages, new Map(), null, '3', { first: 0, last: 2 })
+  assert.equal(r.version, '3')
+  assert.deepEqual(r.refetch, [])
 })
 
 
