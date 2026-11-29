@@ -23,6 +23,16 @@
   box-sizing: border-box;
 }
 
+/* Ends the row of drives so All Drives starts a centred row of its own. With
+   no All Drives card after it (fewer than two drives), it takes no space. */
+.drive-grid-break {
+  flex-basis: 100%;
+  height: 0;
+}
+.drive-grid-break:last-child {
+  display: none;
+}
+
 .drive-card {
   position: relative;
   display: flex;

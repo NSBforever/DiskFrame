@@ -127,7 +127,6 @@ export default function DriveSelectGrid({ onSelectDrive, onSelectAll, drives: pr
         </div>
       </div>
       <div className="drive-grid">
-        {onSelectAll && <AllDrivesCard onOpen={onSelectAll} />}
         {drives.map((drive) => {
           const usedPct = drive.totalBytes > 0 ? ((drive.totalBytes - drive.freeBytes) / drive.totalBytes) * 100 : 0
           // The icon always renders: an unknown connection still gets the
@@ -196,6 +195,11 @@ export default function DriveSelectGrid({ onSelectDrive, onSelectAll, drives: pr
             </button>
           )
         })}
+        {/* All Drives sits on its own row, centred under the drives it
+            combines. The break forces the new row; it hides itself when the
+            card renders nothing (see DriveSelectGrid.css). */}
+        {onSelectAll && <div className="drive-grid-break" aria-hidden="true" />}
+        {onSelectAll && <AllDrivesCard onOpen={onSelectAll} />}
       </div>
     </div>
   )
