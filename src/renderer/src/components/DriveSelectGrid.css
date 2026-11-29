@@ -23,14 +23,21 @@
   box-sizing: border-box;
 }
 
-/* Ends the row of drives so All Drives starts a centred row of its own. With
-   no All Drives card after it (fewer than two drives), it takes no space. */
-.drive-grid-break {
-  flex-basis: 100%;
-  height: 0;
+/* All Drives sits centred below the drives without taking part in the
+   page's vertical centring: the drive row stays exactly where it is with or
+   without it. Absolutely placed under the grid, so it adds no height here. */
+.drive-grid-anchor {
+  position: relative;
+  width: 100%;
 }
-.drive-grid-break:last-child {
-  display: none;
+.drive-grid-below {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: center;
+  padding: 28px 0 32px;
 }
 
 .drive-card {

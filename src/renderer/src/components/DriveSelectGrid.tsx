@@ -126,6 +126,11 @@ export default function DriveSelectGrid({ onSelectDrive, onSelectAll, drives: pr
           {received ? 'Choose a storage volume to scan and organize media files' : 'Looking for drives…'}
         </div>
       </div>
+      {/* The drives keep the exact place they had before All Drives moved: the
+          page centres this block on the drive row alone, and All Drives hangs
+          below it (drive-grid-below is out of flow), so it never pushes the
+          drives up or down. */}
+      <div className="drive-grid-anchor">
       <div className="drive-grid">
         {drives.map((drive) => {
           const usedPct = drive.totalBytes > 0 ? ((drive.totalBytes - drive.freeBytes) / drive.totalBytes) * 100 : 0
@@ -195,11 +200,12 @@ export default function DriveSelectGrid({ onSelectDrive, onSelectAll, drives: pr
             </button>
           )
         })}
-        {/* All Drives sits on its own row, centred under the drives it
-            combines. The break forces the new row; it hides itself when the
-            card renders nothing (see DriveSelectGrid.css). */}
-        {onSelectAll && <div className="drive-grid-break" aria-hidden="true" />}
-        {onSelectAll && <AllDrivesCard onOpen={onSelectAll} />}
+      </div>
+        {onSelectAll && (
+          <div className="drive-grid-below">
+            <AllDrivesCard onOpen={onSelectAll} />
+          </div>
+        )}
       </div>
     </div>
   )
