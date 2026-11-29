@@ -4,23 +4,24 @@
   border-color: rgba(225, 29, 46, 0.32);
   background: linear-gradient(160deg, rgba(225, 29, 46, 0.1), rgba(18, 18, 26, 0.6) 55%);
 }
-/* Same width as a drive card but shorter, so the combined view reads as a
-   different kind of card from the drives above it. The title moves up beside
-   the icon to make room; the card's own children are laid out on a grid. */
+/* A wide, low strip rather than a drive-sized card, so the combined view
+   reads differently from the drives above it. Two rows: icon, title, summary
+   and badge; then the drive chips, the file count and Choose drives. */
 .drive-card.all-drives-card {
-  height: 164px;
-  padding: 20px 26px;
+  width: 640px;
+  max-width: calc(100vw - 64px);
+  min-width: 0;
+  height: auto;
+  flex: none;
+  padding: 16px 24px;
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: 26px auto 1fr auto;
   grid-template-areas:
-    'icon name badge'
-    'space space space'
-    'letters letters letters'
-    'foot foot foot';
+    'icon name space badge'
+    'letters letters letters foot';
   align-items: center;
-  align-content: space-between;
   column-gap: 12px;
-  row-gap: 8px;
+  row-gap: 10px;
 }
 .all-drives-card .drive-card-top {
   display: contents;
@@ -30,6 +31,7 @@
 }
 .all-drives-card .drive-badge-row {
   grid-area: badge;
+  justify-self: end;
 }
 .all-drives-card .drive-name {
   grid-area: name;
@@ -39,6 +41,11 @@
 }
 .all-drives-card .drive-space {
   grid-area: space;
+  margin: 0;
+  min-height: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .all-drives-card .all-drives-letters {
   grid-area: letters;
@@ -46,6 +53,9 @@
 .all-drives-card .all-drives-foot {
   grid-area: foot;
   margin-top: 0;
+  min-height: 0;
+  justify-content: flex-end;
+  gap: 14px;
 }
 .all-drives-letters {
   display: flex;
