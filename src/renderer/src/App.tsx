@@ -1779,6 +1779,15 @@ export default function App(): React.JSX.Element {
   // `index` navigates the paged library. `list` is only set by the views that
   // are not the library - favourites, trash - which hold their own arrays.
   const [lightbox, setLightbox] = useState<{ file: ScannedFile; index: number; rect?: DOMRect; list?: ScannedFile[] } | null>(null)
+  // A safe eject of the drive the viewer is showing closes the viewer, which
+  // stops its playback the same way closing it by hand does.
+  useEffect(
+    () =>
+      window.api.onDriveEjecting(({ letters }) =>
+        setLightbox((lb) => (lb && letters.includes(lb.file.path.slice(0, 2).toUpperCase()) ? null : lb))
+      ),
+    []
+  )
   // Navigation reads the library live, so it is not pinned to whatever rows
   // happened to be resident when the viewer opened.
   const libraryRef = useRef<ReturnType<typeof useLibrary> | null>(null)
@@ -2088,7 +2097,10 @@ export default function App(): React.JSX.Element {
   // Setup fully cleanable IPC listeners on mount and return cleanup callbacks
   useEffect(() => {
     let mountedKey = ''
-    const unsubDrives = window.api.onDrivesUpdated((d) => {
+    const unsubDrives = window.api.onDrivesUpdated((all) => {
+      // A safely ejected drive's card is for the drive page only: it is not
+      // connected, so nothing else (transfer targets, All Drives) may use it.
+      const d = all.filter((x) => !(x as { ejected?: boolean }).ejected)
       setDrives(d as DriveInfo[])
       const key = (d as { name: string; volumeId?: string | null }[]).map((x) => `${x.name}=${x.volumeId ?? ''}`).sort().join(',')
       if (mountedKey && key !== mountedKey && currentDriveRef.current === ALL_DRIVES) window.api.openDrive(ALL_DRIVES)

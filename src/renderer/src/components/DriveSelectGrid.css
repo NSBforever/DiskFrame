@@ -330,3 +330,151 @@
   .drive-progress-fill { transition: none; }
 }
 .df-reduced-effects .drive-card::after { display: none; }
+
+/* ── Safe eject ───────────────────────────────────────────────────────────
+   The wrapper takes the card's place in the row; the card fills it, and the
+   Eject button sits over the card's bottom-right corner as its own control. */
+.drive-card-wrap {
+  position: relative;
+  display: flex;
+  width: 360px;
+  min-width: 300px;
+  max-width: 420px;
+  flex: 0 1 360px;
+}
+.drive-card-wrap > .drive-card {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  flex: 1 1 auto;
+}
+/* Hovering the Eject button still lifts its card, and the button lifts with it. */
+.drive-card-wrap:hover > .drive-card:not(:disabled) {
+  transform: translateY(-2px);
+  border-color: rgba(225, 29, 46, 0.45);
+  background: rgba(24, 24, 31, 0.68);
+}
+
+.drive-eject {
+  position: absolute;
+  right: 22px;
+  bottom: 20px;
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  color: #8a8a9e;
+  cursor: pointer;
+  transition: transform 170ms cubic-bezier(0.22, 1, 0.36, 1), color 150ms ease,
+    background-color 150ms ease, border-color 150ms ease;
+}
+.drive-card-wrap:hover > .drive-eject:not(:disabled) {
+  transform: translateY(-2px);
+  color: #d0d0e0;
+}
+.drive-eject:hover:not(:disabled) {
+  color: #ff5a66;
+  background: rgba(225, 29, 46, 0.14);
+  border-color: rgba(225, 29, 46, 0.45);
+}
+.drive-eject:active:not(:disabled) {
+  background: rgba(225, 29, 46, 0.22);
+}
+.drive-eject:focus-visible {
+  outline: 2px solid #e11d2e;
+  outline-offset: 2px;
+  color: #ff5a66;
+}
+.drive-eject:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+.drive-card-wrap.is-ejecting > .drive-eject:disabled {
+  opacity: 1;
+  color: #ff5a66;
+  border-color: rgba(225, 29, 46, 0.35);
+}
+/* Tooltip: shown on hover and on keyboard focus, after a short delay. */
+.drive-eject::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: -4px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  background: rgba(10, 10, 14, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #e5e5e5;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(2px);
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+.drive-eject:hover:not(:disabled)::after,
+.drive-eject:focus-visible::after {
+  opacity: 1;
+  transform: none;
+  transition-delay: 350ms;
+}
+
+/* Ejected: still listed, plainly not connected, not openable. */
+.drive-card-wrap.is-ejected > .drive-card {
+  cursor: default;
+  opacity: 0.6;
+  border-style: dashed;
+}
+.drive-card:disabled { cursor: default; }
+/* :hover still matches a disabled button; an ejected or ejecting card does not lift. */
+.drive-card:disabled:hover,
+.drive-card:disabled:active {
+  transform: none;
+  border-color: rgba(255, 255, 255, 0.09);
+  background: rgba(18, 18, 24, 0.62);
+}
+.drive-ejected-note {
+  color: #e5e5e5;
+  font-weight: 600;
+}
+
+.eject-spin {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid rgba(225, 29, 46, 0.25);
+  border-top-color: #e11d2e;
+  animation: eject-spin 0.8s linear infinite;
+  flex-shrink: 0;
+}
+@keyframes eject-spin {
+  to { transform: rotate(360deg); }
+}
+.eject-body p {
+  margin: 12px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.eject-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.eject-warn {
+  color: #ffb3b9;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drive-eject, .drive-eject::after { transition: none; }
+  .drive-card-wrap:hover > .drive-card:not(:disabled),
+  .drive-card-wrap:hover > .drive-eject:not(:disabled) { transform: none; }
+  .eject-spin { animation-duration: 2.4s; }
+}

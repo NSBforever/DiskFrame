@@ -20,6 +20,18 @@ const api = {
   /** Explicit reconciliation, separate from opening. */
   reconcileDrive: (p: string) => ipcRenderer.send('reconcile-drive', p),
   cancelScan: (p: string): Promise<{ cancelled: boolean }> => ipcRenderer.invoke('cancel-scan', p),
+  /** Which device a safe eject of this letter would stop. Changes nothing. */
+  ejectPlan: (letter: string) => ipcRenderer.invoke('eject-plan', letter),
+  /** Safely ejects the device the last ejectPlan for this letter resolved. */
+  ejectDrive: (letter: string) => ipcRenderer.invoke('eject-drive', letter),
+  /** An eject of these letters is starting: anything showing their files must let go. */
+  onDriveEjecting: (cb: (d: { letters: string[] }) => void) => {
+    const listener = (_e: unknown, d: { letters: string[] }): void => cb(d)
+    ipcRenderer.on('drive-ejecting', listener)
+    return () => {
+      ipcRenderer.removeListener('drive-ejecting', listener)
+    }
+  },
   onDriveOpened: (
     cb: (d: { drive: string; indexed: number; needsInitialScan: boolean; identityUnresolved: boolean }) => void
   ) => {

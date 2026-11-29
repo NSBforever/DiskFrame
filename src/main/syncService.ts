@@ -9,7 +9,7 @@ import {
   catalogueDbPath,
   getVolumeId
 } from './scanner'
-import { invalidateMountedVolumes } from './driveEnum'
+import { invalidateMountedVolumes, isEjectBlocked } from './driveEnum'
 import { allExts, photoExts, MIN_PHOTO_SIZE, SKIP_DIRS, isMassRemoval } from './validation'
 import type { ReconcileEvent, ReconcileDone } from './reconcile'
 
@@ -81,6 +81,8 @@ export class SyncService {
     drive: string,
     opts: { reason: string; full?: boolean; delayMs?: number; minGapMs?: number }
   ): void {
+    // Being safely ejected: no new run. The reconnect asks again.
+    if (isEjectBlocked(drive)) return
     const prev = this.pending.get(drive)
     this.pending.set(drive, {
       full: !!opts.full || !!prev?.full,
@@ -106,31 +108,35 @@ export class SyncService {
     )
   }
 
-  cancel(drive?: string): void {
+  /** Settles once every stopped worker has really exited (a safe eject waits for that). */
+  cancel(drive?: string): Promise<void> {
     for (const [d, t] of this.timers) {
       if (drive && d !== drive) continue
       clearTimeout(t)
       this.timers.delete(d)
       this.pending.delete(d)
     }
+    const exits: Promise<unknown>[] = []
     for (const [d, r] of this.running) {
       if (drive && d !== drive) continue
       this.pending.delete(d)
-      this.stop(d, r, 'cancelled')
+      exits.push(this.stop(d, r, 'cancelled'))
     }
+    return Promise.all(exits).then(() => undefined)
   }
 
-  private stop(drive: string, r: Running, why: string): void {
+  private stop(drive: string, r: Running, why: string): Promise<unknown> {
     clearInterval(r.watchdog)
     this.running.delete(drive)
-    void r.worker.terminate()
+    const exited = r.worker.terminate().catch(() => undefined)
     this.hooks.log(`${drive}: reconcile stopped (${why}) - nothing removed`)
     this.hooks.onFinished(drive, r.reason, { ok: false, removed: 0, message: why })
+    return exited
   }
 
   private async start(drive: string): Promise<void> {
     const req = this.pending.get(drive)
-    if (!req || this.running.has(drive)) return
+    if (!req || this.running.has(drive) || isEjectBlocked(drive)) return
     this.pending.delete(drive)
     this.lastRunAt.set(drive, Date.now())
     const volumeId = await getVolumeId(drive)
@@ -188,8 +194,10 @@ export class SyncService {
         } else if (e.type === 'batch') {
           // The letter must still be this volume. A drive swapped at the same
           // letter mid-run stops the run before any of its results land.
-          if (getCachedVolumeId(drive) !== volumeId)
-            return this.stop(drive, r, 'volume at this letter changed')
+          if (getCachedVolumeId(drive) !== volumeId) {
+            void this.stop(drive, r, 'volume at this letter changed')
+            return
+          }
           const res = applyReconcileBatch(volumeId, drive, e)
           r.totals.added += res.added
           r.totals.moved += res.moved

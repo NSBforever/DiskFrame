@@ -18,11 +18,14 @@ import { gpuSwitchFor, parseVideoControllers, readGpuSwitch, writeGpuSwitch, VID
 import { isUpdateMode } from './updateState'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
-import { listMountedVolumes, probeDrives, invalidateMountedVolumes } from './driveEnum'
+import { listMountedVolumes, probeDrives, invalidateMountedVolumes, isEjectBlocked, setEjectBlocked } from './driveEnum'
+import { runEjectHelper } from './driveEject'
+import { canOfferEject, refusalMessage, vetoMessage, type EjectHelperResult } from './ejectPolicy'
 import ffmpegPath from 'ffmpeg-static'
 import {
   spawnScanUtilityProcess,
   cancelScanUtilityProcess,
+  whenScanExited,
   toggleFavourite,
   getFavourites,
   getFileCount,
@@ -402,6 +405,8 @@ let mountedBefore = new Set<string>()
  */
 function trackOpenDriveMount(mounted: Set<string>): void {
   const d = watchWanted
+  // Mid-eject the watcher is off on purpose; the poll after it decides.
+  if (d && isEjectBlocked(d)) return
   if (d && currentOpenDrive === d) {
     const was = mountedBefore.has(d)
     const is = mounted.has(d)
@@ -433,6 +438,13 @@ const ffmpegExe = ffmpegPath ? ffmpegPath.replace('app.asar', 'app.asar.unpacked
 let mainWindow: BrowserWindow
 /** Copies and moves running right now. A restart to install an update waits for zero. */
 let transfersInFlight = 0
+/**
+ * Volumes safely ejected this session and not seen since, by volume id, with
+ * the card they had. The drive page keeps showing them as "safe to unplug"
+ * rather than letting the card vanish; they are dropped once the volume is
+ * mounted again (at any letter) or another drive takes the letter.
+ */
+const ejectedVolumes = new Map<string, Record<string, unknown>>()
 let driveInterval: ReturnType<typeof setInterval> | null = null
 let memoryLogInterval: ReturnType<typeof setInterval> | null = null
 // Long-running background passes (thumbnails, capture dates) poll this so they
@@ -880,6 +892,16 @@ async function sendDrivesNow(): Promise<void> {
           // So the card can say "this drive could not be verified" rather than
           // implying its catalogue state is known.
           identityUnverified: byLetter.get(p.letter)?.identityUnverified ?? false,
+          // Offered on the card; Windows still decides (see ejectPolicy.ts).
+          ejectable: canOfferEject(
+            {
+              name: p.letter,
+              connectionType: hw?.connection ?? 'unknown',
+              volumeId,
+              identityUnverified: byLetter.get(p.letter)?.identityUnverified ?? false
+            },
+            process.env.SystemDrive ?? 'C:'
+          ),
           // Counted by the verified volume, one indexed COUNT each. Sent with
           // the list so a card never shows "Not indexed yet" while a separate
           // request for its count is still on the way.
@@ -890,8 +912,17 @@ async function sendDrivesNow(): Promise<void> {
     // Only the letters actually presented as drives. An alias must not get its
     // own file count either - that count belongs to the backing volume's card.
     knownDriveLetters = new Set(drivesWithType.map((d) => d.name))
-    lastDrivesPayload = drivesWithType
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('drives-updated', drivesWithType)
+    // A safely ejected drive keeps its card until it is back or its letter is taken.
+    const mountedIds = new Set(volumes.values())
+    for (const [id, card] of ejectedVolumes) {
+      if (mountedIds.has(id) || mounted.has(String(card.name))) {
+        ejectedVolumes.delete(id)
+        diag('eject', `${card.name}: ${mountedIds.has(id) ? 'reconnected' : 'letter taken by another drive'} - ejected card removed`)
+      }
+    }
+    const payload = [...drivesWithType, ...ejectedVolumes.values()]
+    lastDrivesPayload = payload
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('drives-updated', payload)
     if (!drivesSentOnce) {
       drivesSentOnce = true
       diag('startup', `first drive list (${drivesWithType.map((d) => d.name).join(' ') || 'none'}) at ${uptimeMs()}ms, enumeration ${Date.now() - t0}ms`)
@@ -1217,6 +1248,7 @@ app.whenReady().then(() => {
   async function runScan(rawDrive: unknown, opts: { forceFull: boolean }): Promise<void> {
     const drivePath = normalizeDrive(rawDrive)
     if (!drivePath) return
+    if (isEjectBlocked(drivePath)) return diag('eject', `${drivePath}: scan refused - the drive is being ejected`)
     if (!subsystemEnabled(safeMode, 'scan')) {
       diag('safe-mode', `scan request for ${drivePath} refused (scan subsystem off)`)
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1299,12 +1331,18 @@ app.whenReady().then(() => {
           }
         }
       )
-      attachWatcher()
-      // A fresh full scan already walked every folder with today's formats.
-      recordIndexFormat(liveVolumeId)
+      // Stopped by a safe eject: the walk did not finish, so it is not recorded
+      // as one, and nothing re-opens the drive. The rows it found are kept.
+      const stoppedForEject = isEjectBlocked(drivePath)
+      if (!stoppedForEject) {
+        attachWatcher()
+        // A fresh full scan already walked every folder with today's formats.
+        recordIndexFormat(liveVolumeId)
+      }
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('scan-complete', { count, drive: drivePath })
       }
+      if (stoppedForEject) return diag('eject', `${drivePath}: scan stopped for the eject after ${count} files`)
       generateThumbsForDrive(drivePath)
       enrichExifBackfill(() => isQuitting, whenViewportIdle).catch((err) => console.error('[exif backfill]', err))
     } finally {
@@ -1327,7 +1365,7 @@ app.whenReady().then(() => {
       return
     }
     const drive = normalizeDrive(drivePath)
-    if (!drive) return
+    if (!drive || isEjectBlocked(drive)) return
     currentOpenDrive = drive
     ;(async () => {
       const t0 = Date.now()
@@ -2254,6 +2292,8 @@ app.whenReady().then(() => {
     }
     if (!fs.existsSync(folder)) return { ok: false, error: 'folder not found' }
     const cap = Math.min(Math.max(Number(maxFiles) || 5000, 1), 20000)
+    if (isEjectBlocked(folder)) return { ok: false, error: 'the drive is being ejected' }
+    folderIndexDrive = folder.slice(0, 2).toUpperCase()
     try {
       const r = await indexFolderBounded(folder, cap)
       sendFilesUpdated(r.drive, 'index-folder')
@@ -2264,8 +2304,12 @@ app.whenReady().then(() => {
     } catch (err) {
       console.error('[index-folder]', err)
       return { ok: false, error: String(err) }
+    } finally {
+      folderIndexDrive = null
     }
   })
+  /** The drive a folder is being added from, which an eject must wait for. */
+  let folderIndexDrive: string | null = null
 
   // Files and folders dropped on the window from Explorer (see dropImport.ts).
   let dropImporting = false
@@ -2333,6 +2377,152 @@ app.whenReady().then(() => {
   ipcMain.handle('cancel-index-folder', () => {
     cancelFolderIndex()
     return true
+  })
+
+  // ── SAFE EJECT ────────────────────────────────────────────────────────────
+  // A real Windows safe removal (driveEject.ps1). DiskFrame first lets go of
+  // the drive - every handle it could hold there is one of the things below -
+  // and only Windows' own confirmation counts as ejected. Nothing in the
+  // catalogue is touched: an ejected drive is simply a drive not connected.
+  const ejectPlans = new Map<string, EjectHelperResult>()
+  let ejecting = false
+  const onLetters = (letters: string[]) => (p: string | null | undefined): boolean =>
+    !!p && letters.includes(p.slice(0, 2).toUpperCase())
+
+  /** What must finish first (`blocking`) and what the eject will stop (`stops`). */
+  function ejectBusy(letters: string[]): { blocking: string | null; stops: string[] } {
+    const on = onLetters(letters)
+    // Never interrupted: a copy or move is refused-around, not stopped.
+    if (transfersInFlight > 0) return { blocking: 'transfer-running', stops: [] }
+    if (dropImporting || on(folderIndexDrive)) return { blocking: 'import-running', stops: [] }
+    const stops: string[] = []
+    if (letters.some((l) => scansInFlight.has(l))) stops.push('scan')
+    if (letters.some((l) => syncService.isRunning(l))) stops.push('check')
+    if (on(playingPath) || on(streamingPath)) stops.push('playback')
+    return { blocking: null, stops }
+  }
+
+  function ejectAnswer(r: EjectHelperResult | null, error?: string): Record<string, unknown> {
+    const err = error ?? r?.error ?? 'failed'
+    const veto = r && r.error === 'vetoed' ? vetoMessage(r.vetoType, r.vetoName, r.blockers) : null
+    return {
+      ok: !error && !!r?.ok,
+      error: error ? err : (r?.error ?? ''),
+      letters: r?.letters ?? [],
+      deviceName: r?.instanceId ? r.deviceName : null,
+      vetoType: r?.vetoType ?? 0,
+      message: !error && r?.ok ? '' : veto ? veto.reason : refusalMessage(err),
+      hint: veto?.hint ?? ''
+    }
+  }
+
+  /**
+   * Lets go of everything DiskFrame has open on these letters. Each kind of
+   * handle is stopped where it is owned; the block set before this call stops
+   * any of them from starting again (driveEnum.ts).
+   */
+  async function quiesceForEject(letters: string[]): Promise<string[]> {
+    const on = onLetters(letters)
+    const stopped: string[] = []
+    const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+    // A viewer showing a file from these drives closes, which stops its playback.
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('drive-ejecting', { letters })
+    // Asking a process or worker to stop is not the same as it having stopped:
+    // its folder handles close only when it exits, and Windows vetoes until then.
+    const exits: Promise<unknown>[] = []
+    for (const l of letters) {
+      // The scan's rows so far are kept; the reconcile applies nothing unfinished.
+      if (cancelScanUtilityProcess(l)) stopped.push(`scan of ${l}`)
+      exits.push(whenScanExited(l))
+      if (syncService.isRunning(l)) stopped.push(`check of ${l}`)
+      exits.push(syncService.cancel(l))
+      if (watcherManager.isWatching(l)) stopped.push(`watcher on ${l}`)
+      watcherManager.unwatchDrive(l)
+    }
+    const tExit = Date.now()
+    await Promise.race([Promise.all(exits), sleep(10_000)])
+    if (Date.now() - tExit > 50) stopped.push(`waited ${Date.now() - tExit}ms for them to exit`)
+    if (on(playingPath)) {
+      closeMpv()
+      playingPath = null
+      stopped.push('video playback')
+    }
+    if (on(streamingPath)) {
+      killActiveStream()
+      streamingPath = null
+      stopped.push('video stream')
+    }
+    // Queued thumbnails are dropped; one being made right now has its file open
+    // until it is done (sharp's cache is off, so nothing outlives it).
+    thumbQueue = {
+      visible: thumbQueue.visible.filter((p) => !on(p)),
+      prefetch: thumbQueue.prefetch.filter((p) => !on(p)),
+      background: thumbQueue.background.filter((p) => !on(p))
+    }
+    if (on(backgroundDrive)) backgroundDrive = null
+    const t = Date.now()
+    while ([...thumbInFlight].some(on) && Date.now() - t < 10_000) await sleep(100)
+    if (Date.now() - t > 150) stopped.push(`thumbnails (${Date.now() - t}ms)`)
+    // mpv and ffmpeg were killed without an exit to wait on; their handles go with them.
+    await sleep(300)
+    return stopped
+  }
+
+  ipcMain.handle('eject-plan', async (_event, raw: unknown) => {
+    const letter = normalizeDrive(raw)
+    const card = (lastDrivesPayload ?? []).find((d) => (d as { name?: string }).name === letter) as { ejectable?: boolean } | undefined
+    if (!letter || !card?.ejectable) return ejectAnswer(null, 'not-removable')
+    const plan = await runEjectHelper('plan', letter)
+    diag('eject', `${letter}: plan ${plan.ok ? `${plan.instanceId} [${plan.letters.join(' ')}] "${plan.deviceName}"` : `refused (${plan.error}) ${plan.deviceName ?? ''}`}`)
+    if (plan.ok) ejectPlans.set(letter, plan)
+    else ejectPlans.delete(letter)
+    return { ...ejectAnswer(plan), ...ejectBusy(plan.ok ? plan.letters : [letter]) }
+  })
+
+  ipcMain.handle('eject-drive', async (_event, raw: unknown) => {
+    const letter = normalizeDrive(raw)
+    // Only a device this session resolved and the user confirmed; the helper
+    // refuses again if the letter now holds a different one.
+    const plan = letter ? ejectPlans.get(letter) : undefined
+    if (!letter || !plan?.instanceId) return ejectAnswer(null, 'not-removable')
+    if (ejecting) return ejectAnswer(null, 'busy')
+    const letters = plan.letters.length ? plan.letters : [letter]
+    const busy = ejectBusy(letters)
+    if (busy.blocking) return ejectAnswer(null, busy.blocking)
+    ejecting = true
+    setEjectBlocked(letters, true)
+    const cards = (lastDrivesPayload ?? []).filter((d) => letters.includes(String((d as { name?: string }).name))) as Record<string, unknown>[]
+    let result: EjectHelperResult | null = null
+    try {
+      const t0 = Date.now()
+      const stopped = await quiesceForEject(letters)
+      diag('eject', `${letters.join(' ')}: DiskFrame let go in ${Date.now() - t0}ms - ${stopped.join(', ') || 'nothing was open'}`)
+      const t1 = Date.now()
+      // DiskFrame was just reading the drive: Windows can keep vetoing for some
+      // seconds after every handle is closed, so it is given longer to agree.
+      result = await runEjectHelper('eject', letter, plan.instanceId, stopped.length > 0 ? 20 : 4)
+      diag(
+        'eject',
+        `${letter}: ${result.ok ? 'ejected, confirmed by Windows' : `not ejected (${result.error})`} in ${Date.now() - t1}ms - ` +
+          `CR ${result.cmResult}, veto ${result.vetoType} "${result.vetoName ?? ''}", ${result.attempts} attempt(s)` +
+          (result.blockers.length ? `, held by ${result.blockers.map((b) => `${b.Process} (${b.Pid})`).join(', ')}` : '')
+      )
+      if (result.ok) {
+        ejectPlans.delete(letter)
+        for (const c of cards) {
+          if (typeof c.volumeId === 'string') ejectedVolumes.set(c.volumeId, { ...c, ejected: true, ejectable: false })
+        }
+      }
+    } finally {
+      setEjectBlocked(letters, false)
+      ejecting = false
+      invalidateMountedVolumes()
+      // Ejected: the cards turn "safe to unplug". Kept: the next poll re-attaches
+      // the watcher and reconciles, and the open drive's thumbnails resume.
+      void sendDrives()
+      if (!result?.ok && currentOpenDrive && letters.includes(currentOpenDrive)) startBackgroundThumbs(currentOpenDrive)
+    }
+    return ejectAnswer(result)
   })
 
   /**
@@ -2475,6 +2665,11 @@ app.whenReady().then(() => {
       }
       destRoot = dir
     }
+    // Checked here, with no await before the count goes up, so an eject that
+    // found no transfer running cannot have one start under it.
+    if (isEjectBlocked(drive) || sources.some((p) => isEjectBlocked(p))) {
+      return { success: [], failed: sources.map((p) => ({ path: p, error: 'The drive is being ejected' })), cancelled: 0 }
+    }
     const success: string[] = []
     const failed: { path: string; error: string }[] = []
     let completed = 0
@@ -2544,11 +2739,13 @@ app.whenReady().then(() => {
 
   ipcMain.handle('get-video-play-info', async (_event, { filePath, startSecs }: { filePath: string; startSecs?: number }) => {
     if (!isSafeLocalPath(filePath)) throw new Error('Invalid file path')
+    if (isEjectBlocked(filePath)) throw new Error('Drive is being ejected')
     const res = resolveMediaFile(filePath)
     if (!res.exists) {
       throw new Error(`File not found: ${filePath}`)
     }
     const targetPath = res.path
+    streamingPath = targetPath
     const port = await initStreamServer()
     authorizeStreamPath(targetPath)
     const probe = await probeMedia(targetPath)
@@ -2572,8 +2769,12 @@ app.whenReady().then(() => {
 
   ipcMain.handle('stop-video-stream', () => {
     killActiveStream()
+    streamingPath = null
     return true
   })
+  /** What mpv and the stream server have open, so an eject stops only playback from that drive. */
+  let playingPath: string | null = null
+  let streamingPath: string | null = null
 
   ipcMain.handle('start-mpv', (_event, { filePath, relativeBounds, deferShow, volumeId }) => {
     if (!subsystemEnabled(safeMode, 'mpv')) {
@@ -2581,6 +2782,7 @@ app.whenReady().then(() => {
       throw new Error('mpv disabled in safe mode')
     }
     if (!isSafeLocalPath(filePath)) throw new Error('Invalid file path')
+    if (isEjectBlocked(filePath)) throw new Error('Drive is being ejected')
     // The row's own volume, when the viewer knows it: never play another
     // volume's file that now sits at the same path (All Drives).
     if (typeof volumeId === 'string' && volumeId) {
@@ -2591,6 +2793,7 @@ app.whenReady().then(() => {
     if (!res.exists) {
       throw new Error(`File not found on disk: ${filePath}`)
     }
+    playingPath = res.path
     return initMpv(res.path, relativeBounds, mainWindow, { deferShow: deferShow === true })
   })
 
@@ -2606,6 +2809,7 @@ app.whenReady().then(() => {
 
   ipcMain.on('mpv-close', () => {
     closeMpv()
+    playingPath = null
   })
 
   ipcMain.on('start-native-drag', (event, filePaths: string[], image?: { dataUrl?: unknown; scale?: unknown }) => {

@@ -31,7 +31,7 @@ import {
   allExts,
   thumbnailExts
 } from './validation'
-import { listMountedVolumes } from './driveEnum'
+import { listMountedVolumes, isEjectBlocked } from './driveEnum'
 import { isIndexableMediaFile } from './mediaSniff'
 import { heicToJpeg } from './heicPool'
 import { readLibrary } from './libraryWorkerClient'
@@ -2023,7 +2023,7 @@ export async function enrichExifBackfill(
         // letter the volume no longer has) is left unchecked for a later pass.
         // It used to be marked checked like a file with no metadata, so a
         // drive that was offline during one pass lost its dates and GPS for good.
-        if (!(await fs.promises.access(fullPath).then(() => true, () => false))) {
+        if (isEjectBlocked(fullPath) || !(await fs.promises.access(fullPath).then(() => true, () => false))) {
           checked++
           continue
         }
@@ -3068,6 +3068,13 @@ function runIncrementalSyncWorker(
  * nothing but "wait".
  */
 const liveScanProcesses = new Map<string, { kill: () => void }>()
+/** Settles when a drive's scan process has really exited - kill() only asks. */
+const scanExits = new Map<string, Promise<void>>()
+
+/** Until the scan process for this drive is gone, its open folder handles are too. */
+export function whenScanExited(drivePath: string): Promise<void> {
+  return scanExits.get(drivePath) ?? Promise.resolve()
+}
 
 /** Stops an in-flight scan of this drive. Rows already committed are kept -
  *  they are real files that were really found. Returns whether one was running. */
@@ -3095,6 +3102,11 @@ export function spawnScanUtilityProcess(
     console.log(`[spawnScanUtilityProcess] Spawning Electron utilityProcess for ${drivePath} (script: ${utilityScript}, volume: ${volumeId ?? 'unresolved'})`)
 
     const child = utilityProcess.fork(utilityScript, [drivePath, scanPath, dbPath, volumeId ?? ''])
+    const exitPromise = new Promise<void>((res) => child.once('exit', () => res()))
+    scanExits.set(drivePath, exitPromise)
+    void exitPromise.then(() => {
+      if (scanExits.get(drivePath) === exitPromise) scanExits.delete(drivePath)
+    })
     liveScanProcesses.set(drivePath, { kill: () => child.kill() })
     let finalCount = 0
     let settled = false
@@ -3387,6 +3399,8 @@ export function clearPathStateCache(): void {
 export async function checkPathAvailabilityAsync(
   filePath: string
 ): Promise<ReturnType<typeof checkPathAvailability>> {
+  // Answered without touching the drive (see checkPathAvailability).
+  if (isEjectBlocked(filePath) || isEjectBlocked(resolveStoredPath(filePath))) return checkPathAvailability(filePath)
   const readable = await fs.promises.access(resolveStoredPath(filePath), fs.constants.R_OK).then(
     () => true,
     () => false
@@ -3426,6 +3440,13 @@ export function checkPathAvailability(
         )?.volume_id ?? null)
 
   const resolved = resolveStoredPath(filePath)
+
+  // A drive being safely ejected is treated as already gone: nothing opens a
+  // file on it (any handle would veto the removal), and the answer is the
+  // recoverable "not connected", so no tile or record is marked missing.
+  if (isEjectBlocked(filePath) || isEjectBlocked(resolved)) {
+    return { status: 'drive-offline', volumeKnown: !!recorded, resolved }
+  }
 
   // A readable file means its drive is mounted; no need to stat the root.
   if (isLetterPath && !knownReadable && !isDriveMounted(letter)) {

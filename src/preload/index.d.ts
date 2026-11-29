@@ -20,6 +20,19 @@ interface DriveScopeInfo {
   }[]
 }
 
+/** Windows' answer to a safe-eject plan or request (see src/main/ejectPolicy.ts). */
+interface EjectAnswer {
+  ok: boolean
+  error: string
+  /** Every letter on the device; all of them go together. */
+  letters: string[]
+  deviceName: string | null
+  vetoType: number
+  /** Why not, in words; empty on success. */
+  message: string
+  hint: string
+}
+
 interface DriveInfo {
   name: string
   filesystem: string
@@ -85,6 +98,12 @@ declare global {
       reconcileDrive: (drivePath: string) => void
       /** Stops an in-flight drive scan. Rows already found are kept. */
       cancelScan: (drivePath: string) => Promise<{ cancelled: boolean }>
+      /** Which device a safe eject of this letter would stop, and what it would interrupt. Changes nothing. */
+      ejectPlan: (letter: string) => Promise<EjectAnswer & { blocking: string | null; stops: string[] }>
+      /** Safely ejects the device the last ejectPlan resolved. ok only when Windows confirmed it. */
+      ejectDrive: (letter: string) => Promise<EjectAnswer>
+      /** An eject of these letters is starting: anything showing their files must let go. */
+      onDriveEjecting: (callback: (data: { letters: string[] }) => void) => () => void
       onDriveOpened: (
         callback: (data: {
           drive: string
