@@ -237,7 +237,14 @@ declare global {
       fsCopyPaste: (filePaths: string[], destDrive: string, destDir?: string) => Promise<{ success: string[]; failed: { path: string; error: string }[]; cancelled: number }>
       fsCutPaste: (filePaths: string[], destDrive: string, destDir?: string) => Promise<{ success: string[]; failed: { path: string; error: string }[]; cancelled: number }>
       onFsIoProgress: (
-        callback: (data: { completed: number; total: number; currentFile: string }) => void
+        callback: (data: {
+          completed: number
+          total: number
+          currentFile: string
+          active: boolean
+          failed: number
+          bytesWritten: number
+        }) => void
       ) => () => void
       getVideoPlayInfo: (
         filePath: string,
