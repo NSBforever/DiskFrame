@@ -92,23 +92,12 @@ if (typeof window !== 'undefined' && !window.api) {
     onFavouriteToggled: (cb: any) => { favouriteToggledListeners.add(cb); return () => favouriteToggledListeners.delete(cb) },
     onFsIoProgress: (cb: any) => { fsIoProgressListeners.add(cb); return () => fsIoProgressListeners.delete(cb) },
     getTileSize: async () => 120,
-    setTileSize: async () => {}
+    setTileSize: async () => {},
+    getTrashedFiles: async () => [],
+    getTrashCount: async () => 0
   }
 }
 
-if (typeof window !== 'undefined' && !window.electron) {
-  (window as any).electron = {
-    ipcRenderer: {
-      invoke: async (channel: string) => {
-        if (channel === 'get-trashed-files') return []
-        if (channel === 'get-trash-count') return 0
-        return null
-      },
-      send: () => {},
-      on: () => () => {},
-    }
-  }
-}
 
 import MediaViewer, { findTileBox } from './components/media-viewer/MediaViewer'
 // three.js and the globe are most of the renderer bundle and only the Places
@@ -1939,10 +1928,10 @@ export default function App(): React.JSX.Element {
       return
     }
     try {
-      const list = await window.electron.ipcRenderer.invoke('get-trashed-files', drive)
+      const list = await window.api.getTrashedFiles(drive)
       if (requestId !== trashRequestIdRef.current) return
       setTrashedFiles(list || [])
-      const count = await window.electron.ipcRenderer.invoke('get-trash-count', drive)
+      const count = await window.api.getTrashCount(drive)
       if (requestId !== trashRequestIdRef.current) return
       setTrashCount(count || 0)
     } catch (e) {
@@ -2350,7 +2339,7 @@ export default function App(): React.JSX.Element {
   const _handleRescan = useCallback((name: string): void => {
     setScanning(true); setScanCount(0); currentDriveRef.current = name
     setSelected(new Set())
-    window.electron.ipcRenderer.send('rescan-drive', name)
+    window.api.rescanDrive(name)
   }, [])
 
   const handleFav = useCallback((file: ScannedFile): void => {
@@ -2363,7 +2352,7 @@ export default function App(): React.JSX.Element {
     window.api.toggleFavourite(file.path, file.volume_id)
   }, [])
 
-  const handleReveal = useCallback((file: ScannedFile): void => { window.electron.ipcRenderer.send('reveal-file', file.path) }, [])
+  const handleReveal = useCallback((file: ScannedFile): void => { window.api.revealFile(file.path) }, [])
 
   // The library is read through SQLite. The renderer keeps the group summary
   // and a bounded window of pages - never the whole index.
@@ -2805,8 +2794,7 @@ export default function App(): React.JSX.Element {
 
       let failed: string[] = []
       try {
-        const res = (await window.electron.ipcRenderer.invoke(
-          'delete-files',
+        const res = (await window.api.trashFiles(
           items.map((i) => (i.volumeId !== undefined ? { path: i.path, volumeId: i.volumeId } : i.path))
         )) as { success?: string[]; failed?: string[] }
         failed = res?.failed ?? []
@@ -3068,7 +3056,7 @@ export default function App(): React.JSX.Element {
     setTrashedFiles((prev) => prev.filter((f) => f.path !== file.path))
     setTrashCount((c) => Math.max(0, c - 1))
     try {
-      const res = (await window.electron.ipcRenderer.invoke('restore-files', [{ path: file.path, volumeId: file.volume_id }])) as {
+      const res = (await window.api.restoreFiles([{ path: file.path, volumeId: file.volume_id }])) as {
         failed?: string[]
       }
       if (res?.failed?.length) setToastMsg(`Could not restore "${file.name}" - it is still in Trash`)
@@ -4075,7 +4063,7 @@ export default function App(): React.JSX.Element {
               <button
                 onClick={async () => {
                   try {
-                    const res = await window.electron.ipcRenderer.invoke('delete-files-permanently', [{ path: fileToDeletePermanently.path, volumeId: fileToDeletePermanently.volume_id }])
+                    const res = await window.api.deleteFilesPermanently([{ path: fileToDeletePermanently.path, volumeId: fileToDeletePermanently.volume_id }])
                     if (res?.failed?.length) setToastMsg(`Could not delete "${fileToDeletePermanently.name}" - it is still in Trash (drive offline, or it has no Recycle Bin)`)
                     refreshTrash()
                   } catch (err) {
@@ -4152,7 +4140,7 @@ export default function App(): React.JSX.Element {
                 onClick={async () => {
                   try {
                     if (currentDriveRef.current) {
-                      const res = await window.electron.ipcRenderer.invoke('empty-trash', currentDriveRef.current)
+                      const res = await window.api.emptyTrash(currentDriveRef.current)
                       if (res?.left) setToastMsg(`${res.left} item${res.left > 1 ? 's' : ''} could not be sent to the Recycle Bin and ${res.left > 1 ? 'are' : 'is'} still in Trash`)
                     }
                     refreshTrash()

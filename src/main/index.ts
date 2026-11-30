@@ -572,10 +572,11 @@ function createWindow(): void {
     icon,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
-      sandbox: false,
-      webSecurity: false,
-      // Nothing renders a <webview>, and with web security off one would be a
-      // second, unguarded way to load content into this process.
+      // Sandboxed, with web security on (Electron's default): a page that is
+      // compromised - a decoder bug in a photo or video, an injected script -
+      // gets neither Node nor the filesystem, only the named calls in the
+      // preload. Local media is served by the media: protocol, not file: reads.
+      sandbox: true,
       webviewTag: false
     }
   })
@@ -596,9 +597,9 @@ function createWindow(): void {
   })
   mainWindow.on('move', () => refreshMpvBounds())
   mainWindow.on('resize', () => refreshMpvBounds())
-  // Links open in the browser; nothing else reaches the OS. With webSecurity
-  // off, passing any scheme through would let page content launch file:,
-  // ms-settings: or any registered protocol handler.
+  // Links open in the browser; nothing else reaches the OS. Passing any scheme
+  // through would let page content launch file:, ms-settings: or any
+  // registered protocol handler.
   mainWindow.webContents.setWindowOpenHandler((details) => {
     if (/^https?:\/\//i.test(details.url)) void shell.openExternal(details.url)
     return { action: 'deny' }
@@ -990,10 +991,10 @@ app.whenReady().then(() => {
     let filePath = mediaUrlPath(request.url)
     if (filePath === null) return new Response('Bad request', { status: 400 })
 
-    // The renderer runs with webSecurity disabled so it can paint local media,
-    // which means any page content that reaches it could ask this handler for
-    // an arbitrary file. Only absolute local paths are served - no UNC shares,
-    // no null bytes, nothing relative.
+    // Any page content that reaches the renderer could ask this handler for an
+    // arbitrary file (the media: scheme is the page's one way to read local
+    // files). Only absolute local paths are served - no UNC shares, no null
+    // bytes, nothing relative - and only indexed ones, by the check below.
     if (!isSafeLocalPath(filePath)) {
       console.warn('[media protocol] Rejected non-local path request')
       return new Response('Forbidden', { status: 403 })

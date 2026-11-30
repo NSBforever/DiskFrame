@@ -218,10 +218,10 @@ export async function initMpv(
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
-      // Same as the main window: the shared preload uses Node APIs, so a
-      // sandboxed renderer refuses to load it ("Unable to load preload
-      // script") and window.api is undefined in the overlay.
-      sandbox: false,
+      // Sandboxed like the main window. The shared preload requires nothing
+      // but 'electron' now; it used to require @electron-toolkit/preload at
+      // runtime, which a sandboxed preload cannot load.
+      sandbox: true,
       preload: join(__dirname, '../preload/index.js')
     }
   })

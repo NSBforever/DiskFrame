@@ -1,5 +1,4 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import { electronAPI } from '@electron-toolkit/preload'
 import type { UpdateMode, UpdateState } from '../main/updateState'
 import type { DropImportResult } from '../main/dropImport'
 
@@ -20,6 +19,17 @@ const api = {
   /** Explicit reconciliation, separate from opening. */
   reconcileDrive: (p: string) => ipcRenderer.send('reconcile-drive', p),
   cancelScan: (p: string): Promise<{ cancelled: boolean }> => ipcRenderer.invoke('cancel-scan', p),
+  /** A full rescan of the drive, as opposed to the reconciliation above. */
+  rescanDrive: (p: string) => ipcRenderer.send('rescan-drive', p),
+  revealFile: (p: string) => ipcRenderer.send('reveal-file', p),
+  // Trash. Each is a named call: the page gets no generic way to reach any IPC
+  // channel (the old window.electron.ipcRenderer bridge), only these.
+  getTrashedFiles: (drive: string) => ipcRenderer.invoke('get-trashed-files', drive),
+  getTrashCount: (drive: string): Promise<number> => ipcRenderer.invoke('get-trash-count', drive),
+  trashFiles: (refs: unknown[]) => ipcRenderer.invoke('delete-files', refs),
+  restoreFiles: (refs: unknown[]) => ipcRenderer.invoke('restore-files', refs),
+  deleteFilesPermanently: (refs: unknown[]) => ipcRenderer.invoke('delete-files-permanently', refs),
+  emptyTrash: (drive: string) => ipcRenderer.invoke('empty-trash', drive),
   onDriveOpened: (
     cb: (d: { drive: string; indexed: number; needsInitialScan: boolean; identityUnresolved: boolean }) => void
   ) => {
@@ -336,16 +346,6 @@ const api = {
   }
 }
 
-if (process.contextIsolated) {
-  try {
-    contextBridge.exposeInMainWorld('electron', electronAPI)
-    contextBridge.exposeInMainWorld('api', api)
-  } catch (error) {
-    console.error(error)
-  }
-} else {
-  // @ts-expect-error window globals mapped in dts
-  window.electron = electronAPI
-  // @ts-expect-error window globals mapped in dts
-  window.api = api
-}
+// Both windows run sandboxed with context isolation, so this is the only way
+// the page reaches the main process: the named calls above, nothing generic.
+contextBridge.exposeInMainWorld('api', api)

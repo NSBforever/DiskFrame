@@ -1,4 +1,3 @@
-import { ElectronAPI } from '@electron-toolkit/preload'
 import type { UpdateMode, UpdateState } from '../main/updateState'
 import type { CalendarStatus, DayFile, EventDetail, EventsList, LinkOp } from '../main/calendarTypes'
 import type { CollectionCard, CollectionKind, CollectionStatus, FileRef } from '../main/collections'
@@ -65,7 +64,6 @@ type LibraryQueryLike = {
 
 declare global {
   interface Window {
-    electron: ElectronAPI
     api: {
       getDrives: () => void
       getDriveFileCounts: () => Promise<Record<string, number>>
@@ -84,6 +82,16 @@ declare global {
       reconcileDrive: (drivePath: string) => void
       /** Stops an in-flight drive scan. Rows already found are kept. */
       cancelScan: (drivePath: string) => Promise<{ cancelled: boolean }>
+      rescanDrive: (drivePath: string) => void
+      revealFile: (filePath: string) => void
+      getTrashedFiles: (drivePath: string) => Promise<ScannedFile[]>
+      getTrashCount: (drivePath: string) => Promise<number>
+      /** Moves to DiskFrame's Trash (a row flag; nothing on disk moves). */
+      trashFiles: (refs: unknown[]) => Promise<{ success?: string[]; failed?: string[] }>
+      restoreFiles: (refs: unknown[]) => Promise<{ success?: string[]; failed?: string[] }>
+      /** To the Windows Recycle Bin, fixed disks only (see recycleBin.ts). */
+      deleteFilesPermanently: (refs: unknown[]) => Promise<{ success?: string[]; failed?: string[] }>
+      emptyTrash: (drivePath: string) => Promise<{ success: boolean; count: number; left: number }>
       onDriveOpened: (
         callback: (data: {
           drive: string
