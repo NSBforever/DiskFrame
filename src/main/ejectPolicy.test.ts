@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { canOfferEject, parseHelperOutput, vetoMessage, refusalMessage } from './ejectPolicy.ts'
+import { canOfferEject, parseHelperOutput, vetoMessage, refusalMessage, ejectedToast } from './ejectPolicy.ts'
 
 const vol = '\\\\?\\Volume{8b027a84-8a98-4d30-9576-af50adcdfa93}\\'
 
@@ -49,6 +49,17 @@ test('a veto names the program Windows logged, and says what to do', () => {
   assert.match(held.hint, /Close any program/)
   assert.match(vetoMessage(6, 'USB\\VID_1234', []).reason, /device is in use/)
   assert.match(vetoMessage(99, null, []).reason, /refused/)
+})
+
+test('only an eject Windows confirmed is announced as safely ejected', () => {
+  assert.equal(ejectedToast({ ok: true }), 'Drive safely ejected - you can unplug it')
+  // CR_SUCCESS but the device never stopped: the helper reports ok:false, unconfirmed.
+  const unconfirmed = parseHelperOutput(
+    '{"ok":false,"error":"unconfirmed","letter":"G:","instanceId":"USB\\\\VID_0781","letters":["G:"],"cmResult":0,"vetoType":0,"confirmed":false}'
+  )
+  assert.ok(unconfirmed)
+  assert.equal(ejectedToast(unconfirmed), null)
+  assert.equal(ejectedToast({ ok: false }), null)
 })
 
 test('every refusal has words, including ones the helper does not know', () => {

@@ -75,6 +75,15 @@ export function parseHelperOutput(stdout: string): EjectHelperResult | null {
   }
 }
 
+/**
+ * The toast after an eject. Only for an answer that is ok, and the main
+ * process sets ok only when Windows confirmed the device stopped - so a veto,
+ * a refusal or an unconfirmed request never reads as "safely ejected".
+ */
+export function ejectedToast(answer: { ok: boolean }): string | null {
+  return answer.ok ? 'Drive safely ejected - you can unplug it' : null
+}
+
 /** Why a drive cannot be ejected at all, or why the request did not go ahead. */
 export function refusalMessage(error: string): string {
   switch (error) {

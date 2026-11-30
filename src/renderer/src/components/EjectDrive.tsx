@@ -29,7 +29,6 @@ type Phase =
   | { kind: 'checking' }
   | { kind: 'confirm'; plan: Plan }
   | { kind: 'ejecting'; plan: Plan }
-  | { kind: 'done'; letters: string[] }
   | { kind: 'vetoed'; message: string; hint: string }
   | { kind: 'refused'; message: string }
 
@@ -47,11 +46,14 @@ export function EjectDialog({
   letter,
   label,
   onClose,
-  onBusy
+  onBusy,
+  onEjected
 }: {
   letter: string
   label: string
   onClose: () => void
+  /** Windows confirmed the eject: the dialog closes and the drive page says so. */
+  onEjected: (answer: { ok: boolean }) => void
   /** True while the eject runs, so the card shows it and nothing else starts one. */
   onBusy: (busy: boolean) => void
 }): React.JSX.Element {
@@ -63,8 +65,10 @@ export function EjectDialog({
       onBusy(true)
       try {
         const r = await window.api.ejectDrive(letter)
-        if (r.ok) setPhase({ kind: 'done', letters: r.letters.length ? r.letters : [letter] })
-        else if (r.error === 'vetoed')
+        if (r.ok) {
+          onEjected(r)
+          onClose()
+        } else if (r.error === 'vetoed')
           setPhase({ kind: 'vetoed', message: r.message, hint: r.hint })
         else setPhase({ kind: 'refused', message: r.message })
       } catch {
@@ -73,7 +77,7 @@ export function EjectDialog({
         onBusy(false)
       }
     },
-    [letter, onBusy]
+    [letter, onBusy, onEjected, onClose]
   )
 
   /** Resolves the device again (it may have changed); `thenEject` skips the question after a veto. */
@@ -109,13 +113,11 @@ export function EjectDialog({
   }, [busy, onClose])
 
   const title =
-    phase.kind === 'done'
-      ? 'Drive safely ejected'
-      : phase.kind === 'vetoed'
-        ? `${label} is still in use`
-        : phase.kind === 'refused'
-          ? `Can’t eject ${label}`
-          : `Eject ${label}?`
+    phase.kind === 'vetoed'
+      ? `${label} is still in use`
+      : phase.kind === 'refused'
+        ? `Can’t eject ${label}`
+        : `Eject ${label}?`
   const plan = phase.kind === 'confirm' || phase.kind === 'ejecting' ? phase.plan : null
   const others = plan ? plan.letters.filter((l) => l !== letter) : []
 
@@ -188,7 +190,6 @@ export function EjectDialog({
               </p>
             </>
           )}
-          {phase.kind === 'done' && <p>You can unplug {label} now.</p>}
           {phase.kind === 'vetoed' && (
             <>
               <p>Windows kept the drive connected. {phase.message}</p>
@@ -198,16 +199,7 @@ export function EjectDialog({
           {phase.kind === 'refused' && <p>{phase.message}</p>}
         </div>
         <div className="ev-modal-foot">
-          {phase.kind === 'done' ? (
-            <button
-              type="button"
-              className="df-button df-button-primary"
-              autoFocus
-              onClick={onClose}
-            >
-              Done
-            </button>
-          ) : phase.kind === 'vetoed' ? (
+          {phase.kind === 'vetoed' ? (
             <>
               <button type="button" className="df-button" onClick={onClose}>
                 Close

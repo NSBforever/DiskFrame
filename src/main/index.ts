@@ -438,13 +438,6 @@ const ffmpegExe = ffmpegPath ? ffmpegPath.replace('app.asar', 'app.asar.unpacked
 let mainWindow: BrowserWindow
 /** Copies and moves running right now. A restart to install an update waits for zero. */
 let transfersInFlight = 0
-/**
- * Volumes safely ejected this session and not seen since, by volume id, with
- * the card they had. The drive page keeps showing them as "safe to unplug"
- * rather than letting the card vanish; they are dropped once the volume is
- * mounted again (at any letter) or another drive takes the letter.
- */
-const ejectedVolumes = new Map<string, Record<string, unknown>>()
 let driveInterval: ReturnType<typeof setInterval> | null = null
 let memoryLogInterval: ReturnType<typeof setInterval> | null = null
 // Long-running background passes (thumbnails, capture dates) poll this so they
@@ -912,17 +905,8 @@ async function sendDrivesNow(): Promise<void> {
     // Only the letters actually presented as drives. An alias must not get its
     // own file count either - that count belongs to the backing volume's card.
     knownDriveLetters = new Set(drivesWithType.map((d) => d.name))
-    // A safely ejected drive keeps its card until it is back or its letter is taken.
-    const mountedIds = new Set(volumes.values())
-    for (const [id, card] of ejectedVolumes) {
-      if (mountedIds.has(id) || mounted.has(String(card.name))) {
-        ejectedVolumes.delete(id)
-        diag('eject', `${card.name}: ${mountedIds.has(id) ? 'reconnected' : 'letter taken by another drive'} - ejected card removed`)
-      }
-    }
-    const payload = [...drivesWithType, ...ejectedVolumes.values()]
-    lastDrivesPayload = payload
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('drives-updated', payload)
+    lastDrivesPayload = drivesWithType
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('drives-updated', drivesWithType)
     if (!drivesSentOnce) {
       drivesSentOnce = true
       diag('startup', `first drive list (${drivesWithType.map((d) => d.name).join(' ') || 'none'}) at ${uptimeMs()}ms, enumeration ${Date.now() - t0}ms`)
@@ -2491,7 +2475,6 @@ app.whenReady().then(() => {
     if (busy.blocking) return ejectAnswer(null, busy.blocking)
     ejecting = true
     setEjectBlocked(letters, true)
-    const cards = (lastDrivesPayload ?? []).filter((d) => letters.includes(String((d as { name?: string }).name))) as Record<string, unknown>[]
     let result: EjectHelperResult | null = null
     try {
       const t0 = Date.now()
@@ -2507,17 +2490,12 @@ app.whenReady().then(() => {
           `CR ${result.cmResult}, veto ${result.vetoType} "${result.vetoName ?? ''}", ${result.attempts} attempt(s)` +
           (result.blockers.length ? `, held by ${result.blockers.map((b) => `${b.Process} (${b.Pid})`).join(', ')}` : '')
       )
-      if (result.ok) {
-        ejectPlans.delete(letter)
-        for (const c of cards) {
-          if (typeof c.volumeId === 'string') ejectedVolumes.set(c.volumeId, { ...c, ejected: true, ejectable: false })
-        }
-      }
+      if (result.ok) ejectPlans.delete(letter)
     } finally {
       setEjectBlocked(letters, false)
       ejecting = false
       invalidateMountedVolumes()
-      // Ejected: the cards turn "safe to unplug". Kept: the next poll re-attaches
+      // Ejected: its card goes, like any unplugged drive's. Kept: the next poll re-attaches
       // the watcher and reconciles, and the open drive's thumbnails resume.
       void sendDrives()
       if (!result?.ok && currentOpenDrive && letters.includes(currentOpenDrive)) startBackgroundThumbs(currentOpenDrive)

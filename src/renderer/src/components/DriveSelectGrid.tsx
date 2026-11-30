@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { HardDrive, Usb } from 'lucide-react'
 import { AllDrivesCard } from './AllDrives'
 import { EjectDialog, EjectIcon } from './EjectDrive'
+import { ejectedToast } from '../../../main/ejectPolicy'
 import './DriveSelectGrid.css'
 
 export interface Drive {
@@ -24,8 +25,6 @@ export interface Drive {
   indexedCount: number | undefined
   /** Attached by USB/SD and not the system drive: the card offers Safe eject. */
   ejectable: boolean
-  /** Safely ejected and not seen since: shown as safe to unplug, not openable. */
-  ejected: boolean
 }
 
 interface DriveSelectGridProps {
@@ -68,8 +67,7 @@ function mapRawDrive(d: any): Drive {
     d.mediaType === 'ssd' || d.mediaType === 'hdd' ? d.mediaType : 'unknown'
 
   return {
-    // An ejected card's letter may already belong to another drive.
-    id: d.ejected ? `ejected:${d.volumeId}` : d.name,
+    id: d.name,
     label: displayLabel,
     letter: cleanLetter,
     type: driveType,
@@ -79,8 +77,7 @@ function mapRawDrive(d: any): Drive {
     freeBytes,
     identityUnverified: d.identityUnverified === true,
     indexedCount: typeof d.indexedCount === 'number' ? d.indexedCount : undefined,
-    ejectable: d.ejectable === true,
-    ejected: d.ejected === true
+    ejectable: d.ejectable === true
   }
 }
 
@@ -105,6 +102,14 @@ export default function DriveSelectGrid({ onSelectDrive, onSelectAll, drives: pr
   const [ejectFor, setEjectFor] = useState<Drive | null>(null)
   const [ejectingLetter, setEjectingLetter] = useState<string | null>(null)
   const closeEject = useCallback(() => setEjectFor(null), [])
+  // An ejected drive simply has no card, like any unplugged one; this says it went safely.
+  const [toast, setToast] = useState<string | null>(null)
+  const onEjected = useCallback((answer: { ok: boolean }) => setToast(ejectedToast(answer)), [])
+  useEffect(() => {
+    if (!toast) return undefined
+    const t = setTimeout(() => setToast(null), 4000)
+    return () => clearTimeout(t)
+  }, [toast])
   const ejectBusy = useCallback(
     (busy: boolean) => setEjectingLetter(busy ? (ejectFor?.letter ?? null) : null),
     [ejectFor]
@@ -160,11 +165,11 @@ export default function DriveSelectGrid({ onSelectDrive, onSelectAll, drives: pr
           return (
             // The Eject button sits beside the card, never inside it: a button
             // within a button is not reachable on its own from the keyboard.
-            <div key={drive.id} className={`drive-card-wrap${drive.ejected ? ' is-ejected' : ''}${ejecting ? ' is-ejecting' : ''}`}>
+            <div key={drive.id} className={`drive-card-wrap${ejecting ? ' is-ejecting' : ''}`}>
             <button
               className="drive-card"
-              // Ejected or ejecting: nothing may open it until it is back.
-              disabled={drive.ejected || ejecting}
+              // Being ejected: nothing may open it meanwhile.
+              disabled={ejecting}
               onClick={() => onSelectDrive(drive)}
               // A restrained highlight that follows the cursor inside the card.
               // Written to CSS custom properties so only the card's own
@@ -206,11 +211,9 @@ export default function DriveSelectGrid({ onSelectDrive, onSelectAll, drives: pr
                 />
               </div>
               <div className="drive-filecount">
-                {drive.ejected
-                  ? <span className="drive-ejected-note">Safely ejected · you can unplug it</span>
-                  : ejecting
-                    ? 'Ejecting…'
-                    : drive.identityUnverified
+                {ejecting
+                  ? 'Ejecting…'
+                  : drive.identityUnverified
                   ? // Its catalogue is looked up by the volume verified at this
                     // letter. With no verified volume there is no count to
                     // report, and "Not indexed yet" would be a claim the app
@@ -223,7 +226,7 @@ export default function DriveSelectGrid({ onSelectDrive, onSelectAll, drives: pr
                       : 'Not indexed yet'}
               </div>
             </button>
-            {drive.ejectable && !drive.ejected && (
+            {drive.ejectable && (
               <button
                 type="button"
                 className="drive-eject"
@@ -241,7 +244,12 @@ export default function DriveSelectGrid({ onSelectDrive, onSelectAll, drives: pr
           )
         })}
       </div>
-      {ejectFor && <EjectDialog letter={ejectFor.letter} label={ejectFor.label} onClose={closeEject} onBusy={ejectBusy} />}
+      {ejectFor && <EjectDialog letter={ejectFor.letter} label={ejectFor.label} onClose={closeEject} onBusy={ejectBusy} onEjected={onEjected} />}
+      {toast && (
+        <div className="cred-glass eject-toast" role="status">
+          <EjectIcon size={13} /> {toast}
+        </div>
+      )}
         {onSelectAll && (
           <div className="drive-grid-below">
             <AllDrivesCard onOpen={onSelectAll} />

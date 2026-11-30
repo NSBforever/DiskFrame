@@ -2097,10 +2097,7 @@ export default function App(): React.JSX.Element {
   // Setup fully cleanable IPC listeners on mount and return cleanup callbacks
   useEffect(() => {
     let mountedKey = ''
-    const unsubDrives = window.api.onDrivesUpdated((all) => {
-      // A safely ejected drive's card is for the drive page only: it is not
-      // connected, so nothing else (transfer targets, All Drives) may use it.
-      const d = all.filter((x) => !(x as { ejected?: boolean }).ejected)
+    const unsubDrives = window.api.onDrivesUpdated((d) => {
       setDrives(d as DriveInfo[])
       const key = (d as { name: string; volumeId?: string | null }[]).map((x) => `${x.name}=${x.volumeId ?? ''}`).sort().join(',')
       if (mountedKey && key !== mountedKey && currentDriveRef.current === ALL_DRIVES) window.api.openDrive(ALL_DRIVES)
