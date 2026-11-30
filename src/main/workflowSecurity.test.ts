@@ -30,6 +30,17 @@ const runsNpm = (body: string): boolean =>
   /^\s*(-\s*)?run:.*\bnp[mx]\b/m.test(body) || /^\s+np[mx] /m.test(body)
 const writes = (body: string): boolean => /contents:\s*write/.test(body)
 
+// A tag like @v4 can be moved by whoever controls that action's repository; a
+// commit SHA cannot. The release job holds the signing key, so every action
+// it runs must be exactly the code that was reviewed.
+test('every action is pinned to a full commit SHA', () => {
+  for (const { file, text } of workflows) {
+    for (const m of text.matchAll(/^\s*-?\s*uses:\s*(\S+)/gm)) {
+      assert.match(m[1], /^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/, `${file}: ${m[1]} is not pinned to a commit`)
+    }
+  }
+})
+
 test('the job parser sees every job', () => {
   const jobs = jobsOf(
     'on: push\njobs:\n  a:\n    steps:\n      - run: npm ci\n  b:\n    permissions:\n      contents: write\n'
