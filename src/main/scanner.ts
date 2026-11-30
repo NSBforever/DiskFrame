@@ -227,9 +227,6 @@ const thumbDir = join(app.getPath('userData'), 'thumbs')
 const THUMB_SIZE = 300
 if (!fs.existsSync(thumbDir)) fs.mkdirSync(thumbDir, { recursive: true })
 
-// Hidden vault folder
-const vaultDir = join(app.getPath('userData'), 'vault')
-if (!fs.existsSync(vaultDir)) fs.mkdirSync(vaultDir, { recursive: true })
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS files (
@@ -715,21 +712,6 @@ export interface ScannedFile {
   date_offset_min?: number | null
 }
 
-// ─── PIN MANAGEMENT ───────────────────────────────────────────────────────────
-export function getPin(): string | null {
-  const row = db.prepare('SELECT pin FROM vault_pin WHERE id = 1').get() as
-    | { pin: string }
-    | undefined
-  return row?.pin ?? null
-}
-
-export function setPin(pin: string): void {
-  db.prepare('INSERT OR REPLACE INTO vault_pin (id, pin) VALUES (1, ?)').run(pin)
-}
-
-export function verifyPin(pin: string): boolean {
-  return getPin() === pin
-}
 
 // ─── DELETE PREFS ─────────────────────────────────────────────────────────────
 export function getSkipConfirm(): boolean {
@@ -946,43 +928,11 @@ export function setStartFullscreenPref(enabled: boolean): void {
   }
 }
 
-// ─── HIDE/LOCK FILES ──────────────────────────────────────────────────────────
-export function hideFile(filePath: string): { vaultPath: string } | null {
-  const file = db.prepare('SELECT * FROM files WHERE path = ?').get(filePath) as
-    | ScannedFile
-    | undefined
-  if (!file) return null
-
-  // Move file to vault
-  const hash = createHash('md5').update(filePath).digest('hex')
-  const vaultPath = join(vaultDir, hash + file.ext)
-  try {
-    fs.renameSync(filePath, vaultPath)
-    db.prepare('UPDATE files SET hidden = 1, vault_path = ? WHERE path = ?').run(
-      vaultPath,
-      filePath
-    )
-    return { vaultPath }
-  } catch (e) {
-    console.error('[hide] failed', e)
-    return null
-  }
-}
-
-export function unhideFile(filePath: string, pin: string): boolean {
-  if (!verifyPin(pin)) return false
-  const file = db.prepare('SELECT * FROM files WHERE path = ?').get(filePath) as
-    | ScannedFile
-    | undefined
-  if (!file?.vault_path) return false
-  try {
-    fs.renameSync(file.vault_path, filePath)
-    db.prepare('UPDATE files SET hidden = 0, vault_path = NULL WHERE path = ?').run(filePath)
-    return true
-  } catch {
-    return false
-  }
-}
+// The hidden/vault_path columns and the vault_pin table are kept for old
+// databases. The "hide into a PIN vault" feature they belonged to never had a
+// UI in any release; its IPC (which moved user files and returned the PIN in
+// plain text) was reachable only through a raw ipcRenderer bridge, and was
+// removed with it.
 
 // ─── TRASH / RECYCLE BIN LIFECYCLE ───────────────────────────────────────────
 /** Trashed rows for one volume - see getFavourites for why a legacy row with

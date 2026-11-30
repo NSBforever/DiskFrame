@@ -31,11 +31,6 @@ import {
   exhaustedThumbPaths,
   generateThumbForFile,
   updateThumb,
-  hideFile,
-  unhideFile,
-  getPin,
-  setPin,
-  verifyPin,
   getSkipConfirm,
   setSkipConfirm,
   getTileSizePref,
@@ -2381,28 +2376,6 @@ app.whenReady().then(() => {
       return []
     }
   })
-
-  // ── VAULT / HIDE ──
-  ipcMain.handle('hide-files', (_event, filePaths: string[]) => {
-    const results: { path: string; ok: boolean }[] = []
-    for (const p of safePathList(filePaths)) {
-      const r = hideFile(p)
-      results.push({ path: p, ok: !!r })
-    }
-    return results
-  })
-
-  ipcMain.handle('unhide-file', (_event, filePath: string, pin: string) => {
-    if (!isSafeLocalPath(filePath) || typeof pin !== 'string') return false
-    return unhideFile(filePath, pin)
-  })
-
-  ipcMain.handle('get-pin', () => getPin())
-  ipcMain.handle('set-pin', (_event, pin: string) => {
-    setPin(pin)
-    return true
-  })
-  ipcMain.handle('verify-pin', (_event, pin: string) => verifyPin(pin))
 
   // Copy and move differ only in the filesystem call and how the index row is
   // carried over, so they share one implementation. Both used to open their own

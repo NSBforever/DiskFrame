@@ -59,6 +59,13 @@ test('both windows are sandboxed with web security on', () => {
   }
 })
 
+test('no IPC returns the vault PIN or moves files into the hidden vault', () => {
+  const src = read('src/main/index.ts')
+  for (const ch of ['get-pin', 'set-pin', 'verify-pin', 'hide-files', 'unhide-file']) {
+    assert.ok(!src.includes(`'${ch}'`), `${ch} is back: it had no UI, moved user files and returned the PIN in plain text`)
+  }
+})
+
 test('the preload exposes only the named API, nothing generic', () => {
   const src = read('src/preload/index.ts')
   assert.ok(!src.includes('@electron-toolkit/preload'), 'raw ipcRenderer bridge is back')
