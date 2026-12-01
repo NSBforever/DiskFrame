@@ -2652,6 +2652,34 @@ app.whenReady().then(() => {
     const failed: { path: string; error: string }[] = []
     let completed = 0
     let cancelled = 0
+    // Bytes actually written at the destination, for the dialog's speed. A
+    // same-drive move is a rename and writes nothing, so it adds nothing.
+    let bytesWritten = 0
+    // Running totals, not deltas, so the dialog may drop all but the latest.
+    // `active` is true while `currentFile` is the file being worked on and
+    // false once it is finished (either way).
+    const progress = (currentFile: string, active: boolean): void => {
+      if (!mainWindow || mainWindow.isDestroyed()) return
+      mainWindow.webContents.send('fs-io-progress', {
+        completed,
+        total: sources.length,
+        currentFile,
+        active,
+        failed: failed.length,
+        bytesWritten
+      })
+    }
+    // A file has arrived once the filesystem says so. Failing to update the
+    // index a moment later (the drive just unplugged) is logged, not reported
+    // as the file failing: for a move that would say the original is still in
+    // place when it is not.
+    const record = (fn: () => void): void => {
+      try {
+        fn()
+      } catch (err) {
+        console.error(`[fs-${mode}] Transferred, but the index was not updated:`, err)
+      }
+    }
     transfersInFlight++
     transferCancelRequested = false
     try {
@@ -2660,6 +2688,7 @@ app.whenReady().then(() => {
           cancelled = sources.length - completed
           break
         }
+        progress(basename(src), true)
         try {
           // The file as it is now, which for a relinked folder is not the stored path.
           const real = resolveStoredPath(src)
@@ -2667,7 +2696,8 @@ app.whenReady().then(() => {
 
           if (mode === 'copy') {
             const dest = await copyToFreeName(real, destRoot)
-            recordCopiedFile(src, dest, drive)
+            bytesWritten += (await fs.promises.stat(dest).catch(() => null))?.size ?? 0
+            record(() => recordCopiedFile(src, dest, drive))
           } else {
             let dest: string
             try {
@@ -2683,9 +2713,18 @@ app.whenReady().then(() => {
                 await fs.promises.unlink(dest).catch(() => {})
                 throw new Error('Copy did not complete; the original was kept')
               }
-              await fs.promises.unlink(real)
+              // An original that cannot be removed (open in another app, read-
+              // only) stays, and so the copy goes: otherwise the file would be
+              // in both places while being reported as not moved.
+              try {
+                await fs.promises.unlink(real)
+              } catch (unlinkErr) {
+                await fs.promises.unlink(dest).catch(() => {})
+                throw unlinkErr
+              }
+              bytesWritten += b.size
             }
-            recordMovedFile(src, dest, drive)
+            record(() => recordMovedFile(src, dest, drive))
           }
           success.push(src)
         } catch (err: any) {
@@ -2694,13 +2733,7 @@ app.whenReady().then(() => {
         }
 
         completed++
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('fs-io-progress', {
-            completed,
-            total: sources.length,
-            currentFile: basename(src)
-          })
-        }
+        progress(basename(src), false)
       }
     } finally {
       transfersInFlight--

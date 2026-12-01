@@ -134,6 +134,8 @@ import GlassSelect from './components/GlassSelect'
 import { UpdateNotice, UpdateSettings } from './components/Updates'
 import DateScrubber from './components/DateScrubber'
 import TransferMenu, { type TransferDrive } from './components/TransferMenu'
+import TransferProgress, { type TransferJob } from './components/TransferProgress'
+import { sourceFolder, type TransferResult } from '../../main/transferProgress'
 import { progressiveUpdateAction, groupSelectionRange } from '../../main/progressiveLibrary'
 import { useLibrary, groupYear, type AnchorTarget, type LibraryGroup, type LibraryQuery } from './hooks/useLibrary'
 import type { GalleryAnchor } from '../../main/galleryAnchor'
@@ -1889,12 +1891,34 @@ export default function App(): React.JSX.Element {
   const [showAiOverlay, setShowAiOverlay] = useState(false)
 
   // File Copy/Cut/Paste States
-  const [ioProgress, setIoProgress] = useState<{ completed: number; total: number; currentFile: string } | null>(null)
-  // Cancel was pressed; cleared when the overlay goes away.
-  const [transferStopping, setTransferStopping] = useState(false)
-  useEffect(() => {
-    if (!ioProgress) setTransferStopping(false)
-  }, [ioProgress])
+  // The copy/move in hand, and once it returns, its result. The dialog shows
+  // the outcome itself, so transfers raise no toast of their own.
+  const [transfer, setTransfer] = useState<TransferJob | null>(null)
+  const transferSeq = useRef(0)
+  const transferBusy = useRef(false)
+  const runTransfer = useCallback(
+    async (mode: 'copy' | 'move', paths: string[], drive: string, destDir?: string): Promise<TransferResult | null> => {
+      // One at a time: a paste pressed during a transfer must not start another.
+      if (transferBusy.current) return null
+      transferBusy.current = true
+      const id = ++transferSeq.current
+      setTransfer({ id, mode, total: paths.length, source: sourceFolder(paths), dest: destDir ?? `${drive}\\`, startedAt: performance.now() })
+      try {
+        const result =
+          mode === 'copy' ? await window.api.fsCopyPaste(paths, drive, destDir) : await window.api.fsCutPaste(paths, drive, destDir)
+        setTransfer((t) => (t?.id === id ? { ...t, result } : t))
+        return result
+      } catch (err) {
+        console.error('[transfer]', err)
+        setTransfer((t) => (t?.id === id ? { ...t, error: true } : t))
+        return null
+      } finally {
+        transferBusy.current = false
+      }
+    },
+    []
+  )
+  const closeTransfer = useCallback(() => setTransfer(null), [])
   const [toastMsg, setToastMsg] = useState<string | null>(null)
   const [indexingFolder, setIndexingFolder] = useState(false)
 
@@ -2020,14 +2044,6 @@ export default function App(): React.JSX.Element {
     }
     return undefined
   }, [toastMsg])
-
-  // Hook background copy/move I/O progress listener
-  useEffect(() => {
-    const unsubProgress = window.api.onFsIoProgress((data) => {
-      setIoProgress(data)
-    })
-    return () => unsubProgress()
-  }, [])
 
   // Process buffered thumbnails queue on a interval (once every 300ms)
   useEffect(() => {
@@ -2901,31 +2917,13 @@ export default function App(): React.JSX.Element {
       const paths = Array.from(selected)
       if (paths.length === 0) return
       const drive = destDir.slice(0, 2).toUpperCase()
-      setIoProgress({ completed: 0, total: paths.length, currentFile: 'Starting…' })
-      try {
-        const res =
-          mode === 'copy'
-            ? await window.api.fsCopyPaste(paths, drive, destDir)
-            : await window.api.fsCutPaste(paths, drive, destDir)
-        const ok = res?.success?.length ?? 0
-        const failed = res?.failed ?? []
-        const verb = mode === 'copy' ? 'Copied' : 'Moved'
-        setToastMsg(
-          `${verb} ${ok} of ${paths.length} to ${destDir}` +
-            (failed.length ? ` · ${failed.length} not ${mode === 'copy' ? 'copied' : 'moved'}: ${failed[0].error}` : '') +
-            (res?.cancelled ? ` · stopped, ${res.cancelled} left where they were` : '')
-        )
-        setSelected(new Set())
-        // Moved files have left this drive's gallery.
-        if (mode === 'move' && ok > 0) void libraryRef.current?.refresh()
-      } catch (err) {
-        console.error('[transfer]', err)
-        setToastMsg('Transfer failed')
-      } finally {
-        setIoProgress(null)
-      }
+      const res = await runTransfer(mode, paths, drive, destDir)
+      if (!res) return
+      setSelected(new Set())
+      // Moved files have left this drive's gallery.
+      if (mode === 'move' && res.success.length > 0) void libraryRef.current?.refresh()
     },
-    [selected]
+    [selected, runTransfer]
   )
 
   const handleTileContextMenu = useCallback((file: ScannedFile, currentList: ScannedFile[], e: React.MouseEvent) => {
@@ -3017,30 +3015,12 @@ export default function App(): React.JSX.Element {
       const payload = JSON.parse(dataStr) as { paths?: string[] }
       if (!payload.paths || payload.paths.length === 0) return
 
-      const action = e.ctrlKey ? 'copy' : 'cut'
-      const paths = payload.paths
-
-      setIoProgress({ completed: 0, total: paths.length, currentFile: 'Initializing...' })
-
-      let result
-      if (action === 'copy') {
-        result = await window.api.fsCopyPaste(paths, driveName)
-      } else {
-        result = await window.api.fsCutPaste(paths, driveName)
-      }
-
-      const successCount = result?.success?.length ?? 0
-      const failedCount = result?.failed?.length ?? 0
-
-      setToastMsg(`${action === 'copy' ? 'Copied' : 'Moved'} ${successCount} files to ${driveName}${failedCount > 0 ? `, ${failedCount} failed` : ''}${result?.cancelled ? `, stopped with ${result.cancelled} left where they were` : ''}`)
-      setSelected(new Set())
+      if (await runTransfer(e.ctrlKey ? 'copy' : 'move', payload.paths, driveName)) setSelected(new Set())
     } catch (err) {
       console.error('Drop error', err)
       setToastMsg('Failed to process dropped files')
-    } finally {
-      setIoProgress(null)
     }
-  }, [])
+  }, [runTransfer])
 
   void [_handleRescan, _handleDragOverDrive, _handleDragEnterDrive, _handleDragLeaveDrive, _handleDropDrive]
 
@@ -3072,32 +3052,13 @@ export default function App(): React.JSX.Element {
             e.preventDefault()
             const action = clipboardActionRef.current
             const paths = clipboardPathsRef.current
-            
-            setIoProgress({ completed: 0, total: paths.length, currentFile: 'Initializing...' })
-            
-            try {
-              let result
-              if (action === 'copy') {
-                result = await window.api.fsCopyPaste(paths, selectedDrive)
-              } else {
-                result = await window.api.fsCutPaste(paths, selectedDrive)
-              }
-              
-              const successCount = result?.success?.length ?? 0
-              const failedCount = result?.failed?.length ?? 0
-              
-              setToastMsg(`${action === 'copy' ? 'Copied' : 'Moved'} ${successCount} files successfully${failedCount > 0 ? `, ${failedCount} failed` : ''}${result?.cancelled ? `, stopped with ${result.cancelled} left where they were` : ''}`)
-              
+            const result = await runTransfer(action === 'copy' ? 'copy' : 'move', paths, selectedDrive)
+            if (result) {
               setSelected(new Set())
-              if (action === 'cut' && !result?.cancelled) {
+              if (action === 'cut' && !result.cancelled) {
                 clipboardPathsRef.current = []
                 clipboardActionRef.current = null
               }
-            } catch (err) {
-              console.error(err)
-              setToastMsg('File transfer failed')
-            } finally {
-              setIoProgress(null)
             }
           }
         }
@@ -3105,7 +3066,7 @@ export default function App(): React.JSX.Element {
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [selected, selectedDrive])
+  }, [selected, selectedDrive, runTransfer])
 
   // Custom Trash Operations
   // Out of Trash at once; back into the gallery (in its proper place, which
@@ -3894,7 +3855,7 @@ export default function App(): React.JSX.Element {
         </div>
       )}
 
-      <UpdateNotice busy={!!ioProgress || !!lightbox} />
+      <UpdateNotice busy={!!transfer || !!lightbox} />
       <DropOverlay onDropPaths={handleDroppedPaths} />
 
       {/* Floating toast notification */}
@@ -3915,43 +3876,8 @@ export default function App(): React.JSX.Element {
         </div>
       )}
 
-      {/* Floating copy/move I/O progress window overlay */}
-      {ioProgress && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.85)', zIndex: 9999, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '16px' }}>
-          <div className="cred-glass" style={{ width: '90%', maxWidth: '400px', padding: '24px 32px', borderRadius: '4px', display: 'flex', flexDirection: 'column', gap: '16px', boxShadow: 'none' }}>
-            <div style={{ fontSize: '13px', fontWeight: 700, color: '#e11d2e', textTransform: 'uppercase', letterSpacing: '1.5px' }}>
-              {ioProgress.completed === ioProgress.total ? 'Processing Complete' : 'Transferring Files...'}
-            </div>
-            <div style={{ fontSize: '10px', color: 'var(--app-fg-dim, #8a8a8f)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textTransform: 'uppercase' }}>
-              {ioProgress.currentFile}
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', fontWeight: 700 }}>
-              <span style={{ color: 'var(--app-fg-dim, #8a8a8f)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Progress:</span>
-              <span style={{ color: 'var(--app-fg, #f2f2f0)' }}>{ioProgress.completed} / {ioProgress.total}</span>
-            </div>
-            <div style={{ width: '100%', height: '4px', background: 'var(--app-surface, var(--app-surface, #111114))', overflow: 'hidden' }}>
-              <div style={{ width: `${(ioProgress.completed / ioProgress.total) * 100}%`, height: '100%', background: '#e11d2e', transition: 'width 0.15s ease' }} />
-            </div>
-            {/* Stops after the file in hand: nothing is ever left half-written. */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
-              <span style={{ fontSize: '11px', color: 'var(--app-fg-dim, #8a8a8f)' }}>
-                {transferStopping ? 'Stopping after this file…' : 'Files not reached stay where they are.'}
-              </span>
-              <button
-                type="button"
-                className="df-button"
-                disabled={transferStopping || ioProgress.completed >= ioProgress.total}
-                onClick={() => {
-                  setTransferStopping(true)
-                  void window.api.fsCancelTransfer()
-                }}
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Copy/move progress, then its outcome, from the main process's own events. */}
+      {transfer && <TransferProgress key={transfer.id} job={transfer} onClose={closeTransfer} />}
 
       {/* Single File Soft Trash Confirm Modal */}
       {fileToDelete && (
