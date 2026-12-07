@@ -9,6 +9,7 @@ import {
   folderName,
   failureReason,
   sourceFolder,
+  renamedNote,
   type TransferEvent,
   type TransferResult
 } from './transferProgress.ts'
@@ -19,7 +20,10 @@ const ev: TransferEvent = {
   currentFile: 'a.jpg',
   active: true,
   failed: 0,
-  bytesWritten: 0
+  bytesWritten: 0,
+  paused: false,
+  pausedMs: 0,
+  renamed: 0
 }
 const res = (ok: number, failed: number, cancelled = 0): TransferResult => ({
   success: Array.from({ length: ok }, (_, i) => `C:\\s\\${i}.jpg`),
@@ -27,10 +31,11 @@ const res = (ok: number, failed: number, cancelled = 0): TransferResult => ({
     path: `C:\\s\\f${i}.jpg`,
     error: 'Access denied'
   })),
-  cancelled
+  cancelled,
+  renamed: 0
 })
 const phase = (o: Partial<Parameters<typeof transferPhase>[0]>): string =>
-  transferPhase({ total: 10, event: null, result: null, error: false, stopping: false, ...o })
+  transferPhase({ total: 10, event: null, result: null, error: false, stopping: false, pausing: false, ...o })
 
 test('phase follows the events and the result, never ahead of them', () => {
   assert.equal(phase({}), 'preparing')
@@ -114,4 +119,29 @@ test('failure reasons in plain words', () => {
     failureReason('Destination folder does not exist or cannot be opened'),
     'Destination folder does not exist or cannot be opened'
   )
+})
+
+test('pause waits for the current file, and says so until it has', () => {
+  assert.equal(phase({ event: ev, pausing: true }), 'pausing')
+  assert.equal(phase({ event: { ...ev, paused: true }, pausing: true }), 'paused')
+  // Resumed: the last event may still say paused until the next one arrives.
+  assert.equal(phase({ event: { ...ev, paused: true }, pausing: false }), 'transferring')
+  // Stopping wins over pausing; a result wins over both.
+  assert.equal(phase({ event: { ...ev, paused: true }, pausing: true, stopping: true }), 'stopping')
+  assert.equal(phase({ result: res(4, 0, 6), pausing: true }), 'cancelled')
+  assert.equal(transferHeadline('paused', 'copy', 10, null, 3).title, 'Paused after 3 of 10 files')
+})
+
+test('time spent paused is not counted in the speed', () => {
+  // 10 MB in 12 s of which 10 s were paused: 5 MB/s, not 0.8 MB/s.
+  assert.equal(measuredSpeed(10e6, 12_000 - 10_000), 5e6)
+})
+
+test('files saved under a new name are reported, never hidden', () => {
+  assert.equal(renamedNote(0), '')
+  assert.equal(
+    renamedNote(1),
+    '1 file was saved as “name (1)” because that name was already taken there. Nothing was overwritten.'
+  )
+  assert.match(renamedNote(3), /^3 files were saved as/)
 })

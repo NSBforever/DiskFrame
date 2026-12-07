@@ -2620,19 +2620,30 @@ app.whenReady().then(() => {
   // destination or not there at all, and a move's original is removed only
   // after its copy is verified. Files not reached stay exactly where they were.
   let transferCancelRequested = false
+  // Pausing is the same between-files stop, held open until Resume or Cancel.
+  // The transfer still counts as running, so eject and update stay refused.
+  let transferPauseRequested = false
+  let resumeTransfer: (() => void) | null = null
   ipcMain.handle('fs-cancel-transfer', () => {
     if (transfersInFlight > 0) transferCancelRequested = true
+    resumeTransfer?.()
     return transfersInFlight > 0
+  })
+  ipcMain.handle('fs-pause-transfer', (_event, paused: unknown) => {
+    if (transfersInFlight === 0) return false
+    transferPauseRequested = paused === true
+    if (!transferPauseRequested) resumeTransfer?.()
+    return true
   })
 
   async function transferFiles(
     payload: unknown,
     mode: 'copy' | 'move'
-  ): Promise<{ success: string[]; failed: { path: string; error: string }[]; cancelled: number }> {
+  ): Promise<{ success: string[]; failed: { path: string; error: string }[]; cancelled: number; renamed: number }> {
     const { filePaths, destDrive, destDir } = (payload ?? {}) as { filePaths?: unknown; destDrive?: unknown; destDir?: unknown }
     const sources = safePathList(filePaths)
     const drive = normalizeDrive(destDrive)
-    if (!drive || sources.length === 0) return { success: [], failed: [], cancelled: 0 }
+    if (!drive || sources.length === 0) return { success: [], failed: [], cancelled: 0, renamed: 0 }
 
     // A folder the user picked on the destination drive, or that drive's root.
     // Anything else - another drive, a relative path, a folder that is not
@@ -2643,26 +2654,29 @@ app.whenReady().then(() => {
       const isDir = isSafeLocalPath(dir) && (await fs.promises.stat(dir).then((s) => s.isDirectory(), () => false))
       if (!isDir || normalizeDrive(dir.slice(0, 2)) !== drive) {
         const error = isDir ? 'Destination folder is not on that drive' : 'Destination folder does not exist or cannot be opened'
-        return { success: [], failed: sources.map((p) => ({ path: p, error })), cancelled: 0 }
+        return { success: [], failed: sources.map((p) => ({ path: p, error })), cancelled: 0, renamed: 0 }
       }
       destRoot = dir
     }
     // Checked here, with no await before the count goes up, so an eject that
     // found no transfer running cannot have one start under it.
     if (isEjectBlocked(drive) || sources.some((p) => isEjectBlocked(p))) {
-      return { success: [], failed: sources.map((p) => ({ path: p, error: 'The drive is being ejected' })), cancelled: 0 }
+      return { success: [], failed: sources.map((p) => ({ path: p, error: 'The drive is being ejected' })), cancelled: 0, renamed: 0 }
     }
     const success: string[] = []
     const failed: { path: string; error: string }[] = []
     let completed = 0
     let cancelled = 0
+    // Saved under "name (1)" because the name was taken at the destination.
+    let renamed = 0
+    let pausedMs = 0
     // Bytes actually written at the destination, for the dialog's speed. A
     // same-drive move is a rename and writes nothing, so it adds nothing.
     let bytesWritten = 0
     // Running totals, not deltas, so the dialog may drop all but the latest.
     // `active` is true while `currentFile` is the file being worked on and
     // false once it is finished (either way).
-    const progress = (currentFile: string, active: boolean): void => {
+    const progress = (currentFile: string, active: boolean, paused = false): void => {
       if (!mainWindow || mainWindow.isDestroyed()) return
       mainWindow.webContents.send('fs-io-progress', {
         completed,
@@ -2670,7 +2684,10 @@ app.whenReady().then(() => {
         currentFile,
         active,
         failed: failed.length,
-        bytesWritten
+        bytesWritten,
+        paused,
+        pausedMs,
+        renamed
       })
     }
     // A file has arrived once the filesystem says so. Failing to update the
@@ -2686,8 +2703,19 @@ app.whenReady().then(() => {
     }
     transfersInFlight++
     transferCancelRequested = false
+    transferPauseRequested = false
     try {
       for (const src of sources) {
+        if (transferPauseRequested && !transferCancelRequested) {
+          const t0 = Date.now()
+          const resumed = new Promise<void>((resolve) => (resumeTransfer = resolve))
+          progress(completed > 0 ? basename(sources[completed - 1]) : '', false, true)
+          // ponytail: a renderer reload while paused leaves no Resume button;
+          // the transfer then waits until the app quits (files stay whole).
+          await resumed
+          resumeTransfer = null
+          pausedMs += Date.now() - t0
+        }
         if (transferCancelRequested) {
           cancelled = sources.length - completed
           break
@@ -2700,6 +2728,7 @@ app.whenReady().then(() => {
 
           if (mode === 'copy') {
             const dest = await copyToFreeName(real, destRoot)
+            if (basename(dest) !== basename(real)) renamed++
             bytesWritten += (await fs.promises.stat(dest).catch(() => null))?.size ?? 0
             record(() => recordCopiedFile(src, dest, drive))
           } else {
@@ -2728,6 +2757,7 @@ app.whenReady().then(() => {
               }
               bytesWritten += b.size
             }
+            if (basename(dest) !== basename(real)) renamed++
             record(() => recordMovedFile(src, dest, drive))
           }
           success.push(src)
@@ -2742,11 +2772,13 @@ app.whenReady().then(() => {
     } finally {
       transfersInFlight--
       transferCancelRequested = false
+      transferPauseRequested = false
+      resumeTransfer = null
     }
 
     // The user initiated this, so the destination gallery applies it directly.
     sendFilesUpdated(drive, 'initial')
-    return { success, failed, cancelled }
+    return { success, failed, cancelled, renamed }
   }
 
   ipcMain.handle('fs-copy-paste', (_event, payload) => transferFiles(payload, 'copy'))

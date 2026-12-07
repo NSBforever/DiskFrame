@@ -1,8 +1,8 @@
 /**
  * What the transfer dialog says, worked out only from the main process's own
  * per-file events and its final result. Nothing here estimates: a speed needs
- * bytes that were really written, and there is no time remaining because the
- * total size is never known up front.
+ * bytes that were really written (time spent paused excluded), and there is
+ * no time remaining because the total size is never known up front.
  */
 
 export interface TransferEvent {
@@ -13,17 +13,26 @@ export interface TransferEvent {
   active: boolean
   failed: number
   bytesWritten: number
+  /** True while the transfer is waiting between files for Resume. */
+  paused: boolean
+  /** Total time spent waiting while paused, so it never counts against the speed. */
+  pausedMs: number
+  /** Files saved as "name (1)" because their name was already taken there. */
+  renamed: number
 }
 
 export interface TransferResult {
   success: string[]
   failed: { path: string; error: string }[]
   cancelled: number
+  renamed: number
 }
 
 export type TransferPhase =
   | 'preparing'
   | 'transferring'
+  | 'pausing'
+  | 'paused'
   | 'stopping'
   | 'completed'
   | 'cancelled'
@@ -37,6 +46,8 @@ export function transferPhase(o: {
   result: TransferResult | null | undefined
   error: boolean
   stopping: boolean
+  /** Pause pressed and not yet resumed. Takes effect between files. */
+  pausing: boolean
 }): TransferPhase {
   if (o.error) return 'interrupted'
   const r = o.result
@@ -48,6 +59,7 @@ export function transferPhase(o: {
     return ok > 0 ? 'partial' : 'failed'
   }
   if (o.stopping) return 'stopping'
+  if (o.pausing) return o.event?.paused ? 'paused' : 'pausing'
   return o.event ? 'transferring' : 'preparing'
 }
 
@@ -81,6 +93,13 @@ export function transferHeadline(
           mode === 'copy'
             ? 'The originals stay where they are.'
             : 'Each original is removed only after its copy is complete.'
+      }
+    case 'pausing':
+      return { title: 'Pausing after this file', detail: 'A file is never left half-copied.' }
+    case 'paused':
+      return {
+        title: `Paused after ${seen.toLocaleString()} of ${files(total)}`,
+        detail: 'Nothing is being written. Resume to carry on, or Cancel to stop here.'
       }
     case 'stopping':
       return { title: 'Stopping after this file', detail: 'Files not reached stay where they are.' }
@@ -197,4 +216,13 @@ export function sourceFolder(paths: string[]): { name: string; path: string; fol
     path,
     folders: parents.size
   }
+}
+
+/**
+ * A transfer never overwrites: a name already taken at the destination gets
+ * " (1)" added. Said out loud, so a renamed file is not mistaken for missing.
+ */
+export function renamedNote(renamed: number): string {
+  if (renamed <= 0) return ''
+  return `${files(renamed)} ${renamed === 1 ? 'was' : 'were'} saved as “name (1)” because that name was already taken there. Nothing was overwritten.`
 }

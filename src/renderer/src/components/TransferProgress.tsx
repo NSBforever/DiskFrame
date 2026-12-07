@@ -10,6 +10,7 @@ import {
   formatSpeed,
   folderName,
   failureReason,
+  renamedNote,
   type TransferEvent,
   type TransferResult
 } from '../../../main/transferProgress'
@@ -107,6 +108,7 @@ export default function TransferProgress({
 }): React.JSX.Element {
   const [snap, setSnap] = useState<{ ev: TransferEvent; doneAt: number } | null>(null)
   const [stopping, setStopping] = useState(false)
+  const [pausing, setPausing] = useState(false)
   const buttonRef = useRef<HTMLButtonElement>(null)
   const titleId = useId()
   const detailId = useId()
@@ -136,7 +138,8 @@ export default function TransferProgress({
     event: ev,
     result: job.result,
     error: !!job.error,
-    stopping
+    stopping,
+    pausing
   })
   const finished = !!job.result || !!job.error
   const r = job.result
@@ -149,8 +152,11 @@ export default function TransferProgress({
   const percent = percentDone(shown, job.total)
   const { title, detail } = transferHeadline(phase, job.mode, job.total, r, ev?.completed ?? 0)
   const speed =
-    !finished && ev && snap ? measuredSpeed(ev.bytesWritten, snap.doneAt - job.startedAt) : null
-  const moving = phase === 'transferring' || phase === 'stopping'
+    !finished && ev && snap
+      ? measuredSpeed(ev.bytesWritten, snap.doneAt - job.startedAt - ev.pausedMs)
+      : null
+  const moving = phase === 'transferring' || phase === 'stopping' || phase === 'pausing'
+  const renamed = r ? (r.renamed ?? 0) : (ev?.renamed ?? 0)
 
   // Sheets come from real counts: the destination fills with what arrived,
   // and a move's source empties with what left.
@@ -174,13 +180,23 @@ export default function TransferProgress({
   // Full success closes by itself, as Explorer's own dialog does; anything
   // else stays until the user has read it.
   useEffect(() => {
-    if (phase !== 'completed') return
+    if (phase !== 'completed' || renamed > 0) return
     const t = setTimeout(onClose, 1800)
     return () => clearTimeout(t)
-  }, [phase, onClose])
+  }, [phase, renamed, onClose])
 
-  const onKeyDown = (e: React.KeyboardEvent): void => {
-    if (e.key === 'Tab') e.preventDefault()
+  // Focus stays inside the dialog: Tab cycles its buttons and nothing else.
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (e.key === 'Tab') {
+      e.preventDefault()
+      const buttons = [
+        ...e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')
+      ]
+      if (buttons.length) {
+        const i = buttons.indexOf(document.activeElement as HTMLButtonElement)
+        buttons[(i + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length].focus()
+      }
+    }
     if (finished && e.key === 'Escape') onClose()
   }
 
@@ -250,6 +266,7 @@ export default function TransferProgress({
             {failedSoFar > 0 && (
               <span className="xfer-count-bad"> · {failedSoFar.toLocaleString()} failed</span>
             )}
+            {renamed > 0 && <span> · {renamed.toLocaleString()} renamed</span>}
           </span>
         </div>
         <div
@@ -273,6 +290,8 @@ export default function TransferProgress({
             {speed !== null && <span className="xfer-speed">{formatSpeed(speed)}</span>}
           </div>
         )}
+
+        {finished && renamed > 0 && <p className="xfer-renamed">{renamedNote(renamed)}</p>}
 
         {showFailures && (
           <ul className="xfer-failures" aria-label="Files that failed">
@@ -301,8 +320,23 @@ ${f.error}`}
               ? ''
               : stopping
                 ? 'Stopping after this file…'
-                : 'Cancel stops after the current file.'}
+                : 'Pause and Cancel take effect after the current file.'}
           </span>
+          {!finished && (
+            <button
+              type="button"
+              className="df-button"
+              disabled={stopping}
+              aria-pressed={pausing}
+              onClick={() => {
+                const next = !pausing
+                setPausing(next)
+                void window.api.fsPauseTransfer(next)
+              }}
+            >
+              {pausing ? 'Resume' : 'Pause'}
+            </button>
+          )}
           {finished ? (
             <button
               ref={buttonRef}

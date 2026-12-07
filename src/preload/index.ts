@@ -177,7 +177,9 @@ const api = {
     ipcRenderer.invoke('fs-cut-paste', { filePaths, destDrive, destDir }),
   /** Stop a copy or move after the file in hand. Files not reached stay where they are. */
   fsCancelTransfer: (): Promise<boolean> => ipcRenderer.invoke('fs-cancel-transfer'),
-  onFsIoProgress: (cb:(d: { completed: number; total: number; currentFile: string; active: boolean; failed: number; bytesWritten: number }) => void) => {
+  /** Hold a copy or move after the file in hand (true), or carry on (false). */
+  fsPauseTransfer: (paused: boolean): Promise<boolean> => ipcRenderer.invoke('fs-pause-transfer', paused),
+  onFsIoProgress: (cb: (d: import('../main/transferProgress').TransferEvent) => void) => {
     const listener = (_e: unknown, d: any) => cb(d)
     ipcRenderer.on('fs-io-progress', listener)
     return () => {

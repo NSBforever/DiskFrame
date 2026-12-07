@@ -273,8 +273,21 @@
   border-top: 1px solid var(--xfer-line);
 }
 .xfer-note {
+  flex: 1;
   font-size: 11.5px;
   color: var(--xfer-faint);
+}
+.xfer-renamed {
+  margin: 12px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--xfer-dim);
+}
+/* Paused: the lit track and the bar hold still and dim, nothing travels. */
+.xfer.is-paused .xfer-path-lit,
+.xfer.is-paused .xfer-bar-fill {
+  opacity: 0.45;
+  transition: opacity 0.3s ease;
 }
 /* The dialog is dark in both themes, so its buttons are too. */
 .xfer .df-button {
