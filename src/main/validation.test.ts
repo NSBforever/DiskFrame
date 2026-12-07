@@ -211,4 +211,8 @@ test('macOS AppleDouble sidecars are never indexed; the real file beside them is
   assert.ok(isIndexableUserMedia('G:\\NSB Phone 2025\\IMG_0167.MOV'))
   // Only the '._' prefix: other names starting with a dot or underscore stay.
   assert.ok(isIndexableUserMedia('G:\\Trips\\_IMG_0001.JPG'))
+  // Real media is not a sidecar for having '._' elsewhere in its path.
+  assert.ok(isIndexableUserMedia('G:\\Pondy\\IMG_1204.mov'), 'lower-case .mov')
+  assert.ok(isIndexableUserMedia('G:\\Pondy\\IMG_1204._edit.mov'), "'._' inside the name")
+  assert.ok(isIndexableUserMedia('G:\\._old copies\\IMG_1204.MOV'), "a folder starting with '._'")
 })

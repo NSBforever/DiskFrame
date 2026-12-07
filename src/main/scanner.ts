@@ -2,7 +2,7 @@ import { join, basename, extname, dirname } from 'path'
 import * as fs from 'fs'
 import * as cp from 'child_process'
 import { readPhotoMeta } from './photoGps'
-import { fsEarliest, type DateSource } from './captureTime'
+import { fsEarliest, videoCaptureTime, type DateSource } from './captureTime'
 import type { DiscoveryPrefs } from './discovery'
 import { CALENDAR_SCHEMA_SQL } from './calendarStore'
 import { ensureConsentSchema, type ConsentDb } from './calendarConsent'
@@ -107,7 +107,10 @@ function parseISO6709(locStr: string): { lat: number; lng: number } | null {
   return null
 }
 
-async function getMovMetadata(filePath: string): Promise<{ date: Date | null; lat: number | null; lng: number | null; rotation: number } | null> {
+async function getMovMetadata(
+  filePath: string,
+  mtimeMs: number | null
+): Promise<{ date: Date | null; offsetMin: number | null; lat: number | null; lng: number | null; rotation: number } | null> {
   return new Promise((resolve) => {
     const ffprobeProc = cp.spawn(ffprobeExe, [
       '-v',
@@ -143,19 +146,9 @@ async function getMovMetadata(filePath: string): Promise<{ date: Date | null; la
 
         const videoStream = streams.find((s: { codec_type?: string }) => s.codec_type === 'video')
         
-        let date: Date | null = null
-        let dateStr = ''
-        if (format.tags && format.tags.creation_time) {
-          dateStr = format.tags.creation_time
-        } else if (videoStream && videoStream.tags && videoStream.tags.creation_time) {
-          dateStr = videoStream.tags.creation_time
-        }
-        if (dateStr) {
-          const parsed = new Date(dateStr)
-          if (!isNaN(parsed.getTime())) {
-            date = parsed
-          }
-        }
+        const capture = videoCaptureTime(format.tags, videoStream?.tags, mtimeMs)
+        const date = capture?.date ?? null
+        const offsetMin = capture?.offsetMin ?? null
 
         let lat: number | null = null
         let lng: number | null = null
@@ -191,7 +184,7 @@ async function getMovMetadata(filePath: string): Promise<{ date: Date | null; la
           }
         }
 
-        resolve({ date, lat, lng, rotation })
+        resolve({ date, offsetMin, lat, lng, rotation })
       } catch {
         resolve(null)
       }
@@ -1946,6 +1939,19 @@ const relabelStmt = db.prepare(
   `UPDATE files SET date=?, year=?, month=?, date_source=?, date_offset_min=? WHERE path=? AND volume_id IS ? AND date_source='mtime'`
 )
 
+// Videos dated by a transfer or export instead of their recording (see
+// captureTime.videoCaptureTime): the stored quicktime date is later than the
+// file's own mtime, which no recording can be. Read once more and marked 4,
+// so a file the re-read cannot improve is not selected again.
+// ponytail: only catches dates AFTER mtime; a transcode whose mtime was also
+// reset still has the export date until its file changes or is re-scanned.
+const REDATE_SQL = `(exif_checked IN (1, 2, 3) AND date_source = 'quicktime' AND mtime IS NOT NULL
+                     AND CAST(strftime('%s', date) AS INTEGER) * 1000 > mtime + 3600000)`
+const redateStmt = db.prepare(
+  `UPDATE files SET date=?, year=?, month=?, date_source=?, date_offset_min=? WHERE path=? AND volume_id IS ? AND date_source='quicktime'`
+)
+const markRedatedStmt = db.prepare('UPDATE files SET exif_checked = 4 WHERE path = ? AND volume_id IS ?')
+
 /** Extensions read with exifr; their positions needed the hemisphere fix. */
 const VIDEO_EXIF_EXTS = new Set(videoExts)
 
@@ -1958,7 +1964,7 @@ let exifBackfillRunning = false
  * The scan pass only records filesystem mtime, which is the *copy* time for
  * anything transferred off a phone or camera - that is what collapsed a large
  * share of the library into the current month. This replaces it with
- * DateTimeOriginal / QuickTime creation_time where the file actually has one,
+ * DateTimeOriginal / a video's capture time where the file actually has one,
  * and leaves the mtime in place where it doesn't (never "today", never 1970).
  * `exif_checked` makes the pass resumable, so a relaunch continues instead of
  * re-parsing the whole library.
@@ -1988,7 +1994,8 @@ export async function enrichExifBackfill(
          WHERE trashed_at IS NULL AND ext IN (${placeholders})
            AND (exif_checked = 0
                 OR (exif_checked = 1 AND lat IS NOT NULL AND ext NOT IN (${videoList.map(() => '?').join(',')}))
-                OR (exif_checked IN (1, 2) AND date_source = 'mtime'))
+                OR (exif_checked IN (1, 2) AND date_source = 'mtime')
+                OR ${REDATE_SQL})
            ${volumeId ? 'AND volume_id = ?' : ''}
          ORDER BY date DESC`
       )
@@ -2018,6 +2025,7 @@ export async function enrichExifBackfill(
         if (shouldStop?.()) return
         const { path: fullPath, ext, volume_id: rowVolumeId, exif_checked: wasChecked, date_source: rowSource } = pending[cursor++]
         const relabel = wasChecked > 0 && rowSource === 'mtime'
+        const redate = wasChecked > 0 && wasChecked < 4 && rowSource === 'quicktime'
         const lowerExt = ext.toLowerCase()
         // A file that cannot be reached right now (drive unplugged, path on a
         // letter the volume no longer has) is left unchecked for a later pass.
@@ -2035,11 +2043,19 @@ export async function enrichExifBackfill(
           let source: DateSource = 'quicktime'
 
           if (VIDEO_EXIF_EXTS.has(lowerExt)) {
-            const meta = await getMovMetadata(fullPath)
-            if (meta) {
-              date = meta.date
-              lat = meta.lat
-              lng = meta.lng
+            const st = await fs.promises.stat(fullPath)
+            const meta = await getMovMetadata(fullPath, st.mtimeMs)
+            if (meta) ({ date, offsetMin, lat, lng } = meta)
+            if (redate) {
+              // No capture time survives the checks: the filesystem's own
+              // earliest date, as for a video that never had one.
+              const fsDate = isUsableCaptureDate(date) ? null : fsEarliest(st.mtimeMs, st.birthtimeMs)
+              const d = fsDate ? new Date(fsDate.ms) : (date as Date)
+              redateStmt.run(d.toISOString(), d.getFullYear().toString(), d.toLocaleString('default', { month: 'long' }), fsDate?.source ?? 'quicktime', fsDate ? null : offsetMin, fullPath, rowVolumeId)
+              markRedatedStmt.run(fullPath, rowVolumeId)
+              corrected++
+              checked++
+              continue
             }
           } else {
             ;({ date, offsetMin, lat, lng } = await readPhotoMeta(fullPath))
@@ -2089,7 +2105,8 @@ export async function enrichExifBackfill(
         }
         // Marked either way, so a file that genuinely has no EXIF is not
         // re-parsed on every launch for the rest of the library's life.
-        if (relabel) markRelabelledStmt.run(fullPath, rowVolumeId)
+        if (redate) markRedatedStmt.run(fullPath, rowVolumeId)
+        else if (relabel) markRelabelledStmt.run(fullPath, rowVolumeId)
         else markExifCheckedStmt.run(fullPath, rowVolumeId)
 
         checked++
