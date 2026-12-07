@@ -161,6 +161,17 @@ function getOverlayPath(): string {
  * and paused at its final bounds, and the viewer reveals it once the animation
  * has landed and mpv has decoded a frame.
  */
+/** Steps the video aside so a question asked in the main window can be seen:
+ *  that window can never draw over this one (see initMpv). Pauses on the way
+ *  out and does not resume on the way back. */
+export function holdMpv(hidden: boolean): void {
+  if (!mpvWindow || mpvWindow.isDestroyed()) return
+  if (hidden) {
+    if (ipcSocket && !ipcSocket.destroyed) sendCommand(ipcSocket, ['set_property', 'pause', true])
+    mpvWindow.hide()
+  } else if (!mpvWindow.isVisible()) mpvWindow.showInactive()
+}
+
 export function revealMpv(): void {
   if (!mpvWindow || mpvWindow.isDestroyed()) return
   if (!mpvWindow.isVisible()) mpvWindow.showInactive()

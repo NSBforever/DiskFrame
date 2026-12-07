@@ -183,6 +183,19 @@ const MediaViewer: React.FC<MediaViewerProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [controlsVisible, setControlsVisible] = useState(true)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
+  // While the delete question is up, nothing else in the viewer acts: Escape
+  // answers it, and arrows or overlay buttons cannot move the viewer to
+  // another file underneath it (Confirm would then trash that one instead).
+  const showDeleteConfirmRef = useRef(false)
+  showDeleteConfirmRef.current = showDeleteConfirm
+  const deleteTargetRef = useRef<ScannedFile | null>(null)
+  // The video window always sits above this page, so the question would be
+  // asked behind it: step the video aside while it is up.
+  useEffect(() => {
+    if (!showDeleteConfirm || !isVideo) return
+    window.api.holdMpv?.(true)
+    return () => window.api.holdMpv?.(false)
+  }, [showDeleteConfirm, isVideo])
 
   // ── Open / close transition ──
   //
@@ -600,6 +613,7 @@ const MediaViewer: React.FC<MediaViewerProps> = ({
   useEffect(() => {
     if (!window.api.onOverlayAction) return
     return window.api.onOverlayAction((action: string) => {
+      if (showDeleteConfirmRef.current && !action.startsWith('key:Escape')) return
       if (action === 'prev') return handlePrev()
       if (action === 'next') return handleNext()
       if (action === 'fullscreen') return handleToggleFullscreen()
@@ -669,6 +683,11 @@ const MediaViewer: React.FC<MediaViewerProps> = ({
   // that same action rather than requiring a second press.
   useEffect(() => {
     const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && showDeleteConfirmRef.current) {
+        setShowDeleteConfirm(false)
+        e.preventDefault()
+        return
+      }
       if (e.key === 'Escape' && showHelpRef.current) {
         setShowHelp(false)
         e.preventDefault()
@@ -702,7 +721,7 @@ const MediaViewer: React.FC<MediaViewerProps> = ({
     onZoomReset: reset,
     onActualSize: isPhoto ? () => handleActualSize() : undefined,
     onToggleFullscreen: handleToggleFullscreen,
-    isOpen: true
+    isOpen: !showDeleteConfirm
   })
 
   const handleRotateLeft = () => {
@@ -747,6 +766,7 @@ const MediaViewer: React.FC<MediaViewerProps> = ({
   }
 
   const handleDelete = () => {
+    deleteTargetRef.current = file
     setShowDeleteConfirm(true)
   }
 
@@ -755,7 +775,10 @@ const MediaViewer: React.FC<MediaViewerProps> = ({
   // grid's menu, multi-select and here. A failure is reported there too.
   const confirmDelete = (): void => {
     setShowDeleteConfirm(false)
-    onDelete(file)
+    // The file the question was asked about, whatever is on screen now.
+    const target = deleteTargetRef.current ?? file
+    deleteTargetRef.current = null
+    onDelete(target)
   }
 
   // On the viewer's root, not the stage: a press on the picture captures the

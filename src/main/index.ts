@@ -110,7 +110,7 @@ import type { LibraryQuery } from './libraryQuery'
 import { getMapClusters, getCatalogueVersion } from './scanner'
 
 import { initStreamServer, probeMedia, killActiveStream, closeStreamServer, authorizeStreamPath } from './streamServer'
-import { initMpv, revealMpv, sendMpvCommand, updateMpvBounds, closeMpv, refreshMpvBounds, setOverlayInteractive, sendToOverlay } from './mpvManager'
+import { initMpv, revealMpv, holdMpv, sendMpvCommand, updateMpvBounds, closeMpv, refreshMpvBounds, setOverlayInteractive, sendToOverlay } from './mpvManager'
 import { WatcherManager } from './watcher'
 import { SyncService, catalogueRoot } from './syncService'
 import {
@@ -2853,6 +2853,8 @@ app.whenReady().then(() => {
   })
 
   ipcMain.on('mpv-reveal', () => revealMpv())
+
+  ipcMain.on('mpv-hold', (_event, hidden: unknown) => holdMpv(hidden === true))
 
   ipcMain.on('mpv-close', () => {
     closeMpv()

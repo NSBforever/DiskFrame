@@ -346,6 +346,7 @@ declare global {
       sendMpvCommand: (command: string, args: any[]) => void
       resizeMpv: (bounds: { left: number; top: number; width: number; height: number }) => void
       closeMpv: () => void
+      holdMpv: (hidden: boolean) => void
       onMpvPropertyChange: (callback: (data: { name: string; value: any }) => void) => () => void
       onMpvSessionLost: (callback: () => void) => () => void
       onMpvError: (callback: (data: { error: string }) => void) => () => void

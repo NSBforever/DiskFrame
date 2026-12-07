@@ -275,6 +275,7 @@ const api = {
     ipcRenderer.send('mpv-resize', bounds),
   closeMpv: () =>
     ipcRenderer.send('mpv-close'),
+  holdMpv: (hidden: boolean) => ipcRenderer.send('mpv-hold', hidden),
   onMpvPropertyChange: (cb: (d: { name: string; value: any }) => void) => {
     const listener = (_e: unknown, d: any) => cb(d)
     ipcRenderer.on('mpv-property-change', listener)
