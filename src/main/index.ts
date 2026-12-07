@@ -1328,7 +1328,11 @@ app.whenReady().then(() => {
       }
       if (stoppedForEject) return diag('eject', `${drivePath}: scan stopped for the eject after ${count} files`)
       generateThumbsForDrive(drivePath)
-      enrichExifBackfill(() => isQuitting, whenViewportIdle).catch((err) => console.error('[exif backfill]', err))
+      // Corrected dates re-sort the gallery: say so, or a scan's videos stay
+      // filed under today until the drive is opened again.
+      enrichExifBackfill(() => isQuitting, whenViewportIdle)
+        .then((corrected) => corrected > 0 && sendFilesUpdated(drivePath, 'background'))
+        .catch((err) => console.error('[exif backfill]', err))
     } finally {
       scansInFlight.delete(drivePath)
     }
@@ -1397,9 +1401,9 @@ app.whenReady().then(() => {
       if (liveVolumeId && indexed > 0 && subsystemEnabled(safeMode, 'exif')) {
         setTimeout(() => {
           if (isQuitting || currentOpenDrive !== drive) return
-          enrichExifBackfill(() => isQuitting || currentOpenDrive !== drive, whenViewportIdle, liveVolumeId).catch((err) =>
-            console.error('[exif backfill]', err)
-          )
+          enrichExifBackfill(() => isQuitting || currentOpenDrive !== drive, whenViewportIdle, liveVolumeId)
+            .then((corrected) => corrected > 0 && sendFilesUpdated(drive, 'background'))
+            .catch((err) => console.error('[exif backfill]', err))
         }, 5000)
       }
       // Changes made outside DiskFrame - in Explorer, by another app, or while
