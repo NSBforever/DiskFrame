@@ -35,7 +35,10 @@ test('CSP: the one inline script is allowed by its exact hash', () => {
   const inline = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1])
   const allowed = (csp().get('script-src') ?? []).filter((v) => v.startsWith("'sha256-"))
   for (const body of inline) {
-    const h = `'sha256-${createHash('sha256').update(body, 'utf8').digest('base64')}'`
+    // The browser hashes the script as parsed: HTML turns CRLF into LF, so a
+    // Windows checkout and CI's LF checkout must give the same hash.
+    const parsed = body.replace(/\r\n?/g, '\n')
+    const h = `'sha256-${createHash('sha256').update(parsed, 'utf8').digest('base64')}'`
     assert.ok(allowed.includes(h), `inline script changed: update its hash in the CSP to ${h}`)
   }
 })
