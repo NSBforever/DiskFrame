@@ -48,6 +48,8 @@ import {
   setViewOrderPref,
   getHoverPreviewsPref,
   setHoverPreviewsPref,
+  getDeleteModePref,
+  setDeleteModePref,
   getAiSearchButtonPref,
   setAiSearchButtonPref,
   getStartFullscreenPref,
@@ -127,6 +129,7 @@ import {
   setOverlayInteractive,
   sendToOverlay
 } from './mpvManager'
+import { parseDeleteMode } from './recycleBin'
 import { WatcherManager } from './watcher'
 import { SyncService, catalogueRoot } from './syncService'
 import {
@@ -1794,7 +1797,7 @@ app.whenReady().then(() => {
 
   ipcMain.handle('delete-files-permanently', async (_event, filePaths: unknown) => {
     const refs = safePathRefs(filePaths)
-    const r = await deleteFilesPermanently(refs)
+    const r = await deleteFilesPermanently(refs, getDeleteModePref())
     pushFavourites(resolveVolumeIdForRefs(refs), refs)
     return r
   })
@@ -1803,7 +1806,7 @@ app.whenReady().then(() => {
   ipcMain.handle('empty-trash', async (_event, drivePath: unknown) => {
     const out = { success: true, count: 0, left: 0 }
     for (const v of await volumesFor(drivePath)) {
-      const r = await emptyTrash(v)
+      const r = await emptyTrash(v, getDeleteModePref())
       out.success &&= r.success
       out.count += r.count
       out.left += r.left
@@ -1840,6 +1843,11 @@ app.whenReady().then(() => {
     return true
   })
 
+  ipcMain.handle('get-delete-mode', () => getDeleteModePref())
+  ipcMain.handle('set-delete-mode', (_event, mode: unknown) => {
+    setDeleteModePref(parseDeleteMode(mode))
+    return getDeleteModePref()
+  })
   ipcMain.handle('get-hover-previews', () => getHoverPreviewsPref())
   ipcMain.handle('set-hover-previews', (_event, enabled: boolean) => {
     setHoverPreviewsPref(enabled)

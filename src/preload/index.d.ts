@@ -275,6 +275,8 @@ declare global {
       setTileSize: (size: number) => Promise<void>
       getViewOrder: () => Promise<'default' | 'reverse'>
       setViewOrder: (order: 'default' | 'reverse') => Promise<void>
+      getDeleteMode: () => Promise<'recycle' | 'permanent'>
+      setDeleteMode: (mode: 'recycle' | 'permanent') => Promise<'recycle' | 'permanent'>
       getHoverPreviews: () => Promise<boolean>
       setHoverPreviews: (enabled: boolean) => Promise<void>
       onSyncFinished?: (

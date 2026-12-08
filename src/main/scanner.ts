@@ -36,7 +36,7 @@ import { isIndexableMediaFile } from './mediaSniff'
 import { heicToJpeg } from './heicPool'
 import { readLibrary } from './libraryWorkerClient'
 import { LibraryReads, EPOCH_SCHEMA_SQL, type MapCluster } from './libraryReads'
-import { recycle, driveTypes } from './recycleBin'
+import { driveTypes, parseDeleteMode, removeFile, type DeleteMode } from './recycleBin'
 import { UPDATE_THUMB_SQL, RECORD_THUMB_FAILURE_SQL } from './thumbRecords'
 import { moveVolumeToLetter, type LetterDb } from './driveLetter'
 import { thumbShape, THUMB_MAX_ASPECT } from './thumbShape'
@@ -654,6 +654,13 @@ if (!deletePrefsCols.includes('hover_previews')) {
     console.error('Error migrating delete_prefs (hover_previews):', e)
   }
 }
+if (!deletePrefsCols.includes('delete_mode')) {
+  try {
+    db.prepare("ALTER TABLE delete_prefs ADD COLUMN delete_mode TEXT DEFAULT 'recycle'").run()
+  } catch (e) {
+    console.error('Error migrating delete_prefs (delete_mode):', e)
+  }
+}
 if (!deletePrefsCols.includes('ai_search_button')) {
   try {
     db.prepare('ALTER TABLE delete_prefs ADD COLUMN ai_search_button INTEGER DEFAULT 1').run()
@@ -814,6 +821,24 @@ export function setHoverPreviewsPref(enabled: boolean): void {
   } catch (e) {
     console.error('Error saving hover previews pref:', e)
   }
+}
+
+/** Settings > Deleting files: what Empty Trash and Delete permanently do. */
+export function getDeleteModePref(): DeleteMode {
+  try {
+    const row = db.prepare('SELECT delete_mode FROM delete_prefs WHERE id = 1').get() as
+      | { delete_mode: string | null }
+      | undefined
+    return parseDeleteMode(row?.delete_mode)
+  } catch {
+    return 'recycle'
+  }
+}
+
+export function setDeleteModePref(mode: DeleteMode): void {
+  const exists = db.prepare('SELECT id FROM delete_prefs WHERE id = 1').get()
+  if (exists) db.prepare('UPDATE delete_prefs SET delete_mode = ? WHERE id = 1').run(mode)
+  else db.prepare('INSERT OR REPLACE INTO delete_prefs (id, delete_mode) VALUES (1, ?)').run(mode)
 }
 
 /** The floating bottom-right button that opens the fuzzy/place-name search overlay. */
@@ -1071,11 +1096,15 @@ export function restoreFiles(refs: PathRef[]): { success: string[]; failed: stri
  * file stays put; every caller skips its row DELETE on a throw, so the row
  * stays in DiskFrame's Trash to be retried or reported.
  */
-async function safeDelete(filePath: string): Promise<void> {
-  await recycle(filePath, await driveTypes(), (await import('trash')).default)
+async function safeDelete(filePath: string, mode: DeleteMode = 'recycle'): Promise<void> {
+  const types = mode === 'permanent' ? null : await driveTypes()
+  await removeFile(filePath, mode, types, (await import('trash')).default)
 }
 
-export async function deleteFilesPermanently(refs: PathRef[]): Promise<{ success: string[]; failed: string[] }> {
+export async function deleteFilesPermanently(
+  refs: PathRef[],
+  mode: DeleteMode = 'recycle'
+): Promise<{ success: string[]; failed: string[] }> {
   const success: string[] = []
   const failed: string[] = []
   const selectAll = db.prepare('SELECT * FROM files WHERE path = ?')
@@ -1124,10 +1153,10 @@ export async function deleteFilesPermanently(refs: PathRef[]): Promise<{ success
           continue
         }
         if (availability === 'ok') {
-          await safeDelete(p)
+          await safeDelete(p, mode)
         }
         if (file.vault_path && fs.existsSync(file.vault_path)) {
-          await safeDelete(file.vault_path)
+          await safeDelete(file.vault_path, mode)
         }
         dropThumb(file.thumb, p)
         // Deletes exactly the row just inspected above, by its own identity -
@@ -1151,7 +1180,10 @@ export async function deleteFilesPermanently(refs: PathRef[]): Promise<{ success
  * must never touch another drive's trashed files. `volumeId` null (identity
  * unresolved) empties nothing rather than guessing.
  */
-export async function emptyTrash(volumeId: string | null): Promise<{ success: boolean; count: number; left: number }> {
+export async function emptyTrash(
+  volumeId: string | null,
+  mode: DeleteMode = 'recycle'
+): Promise<{ success: boolean; count: number; left: number }> {
   if (!volumeId) return { success: true, count: 0, left: 0 }
   const toPurge = db
     .prepare('SELECT * FROM files INDEXED BY idx_files_trashed WHERE trashed_at IS NOT NULL AND volume_id = ?')
@@ -1168,10 +1200,10 @@ export async function emptyTrash(volumeId: string | null): Promise<{ success: bo
         continue
       }
       if (availability === 'ok') {
-        await safeDelete(file.path)
+        await safeDelete(file.path, mode)
       }
       if (file.vault_path && fs.existsSync(file.vault_path)) {
-        await safeDelete(file.vault_path)
+        await safeDelete(file.vault_path, mode)
       }
       dropThumb(file.thumb, file.path)
       // Scoped to this exact row's identity - a bare path DELETE would remove

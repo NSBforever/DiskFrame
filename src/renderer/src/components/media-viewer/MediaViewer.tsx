@@ -1217,7 +1217,8 @@ const MediaViewer: React.FC<MediaViewerProps> = ({
               Move this file to Trash?
             </div>
             <div style={{ fontSize: '12px', color: 'var(--app-fg-dim, #8a8a8f)', lineHeight: 1.5 }}>
-              The file "{file.name}" will be moved to DiskFrame Trash. It will be permanently deleted after 30 days.
+              The file "{file.name}" will be moved to DiskFrame Trash, where you can restore it for
+              30 days.
             </div>
             <div style={{ display: 'flex', gap: '12px', justifyContent: 'center', marginTop: '8px' }}>
               <button

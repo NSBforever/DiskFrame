@@ -679,6 +679,8 @@ const MainContentArea: React.FC<{
   thumbVersion: number
   hoverPreviewsEnabled: boolean
   onHoverPreviewsChange: (enabled: boolean) => void
+  deleteMode: 'recycle' | 'permanent'
+  onDeleteModeChange: (mode: 'recycle' | 'permanent') => void
   aiSearchButtonEnabled: boolean
   onAiSearchButtonChange: (enabled: boolean) => void
   startFullscreen: boolean
@@ -751,6 +753,8 @@ const MainContentArea: React.FC<{
   thumbVersion,
   hoverPreviewsEnabled,
   onHoverPreviewsChange,
+  deleteMode,
+  onDeleteModeChange,
   aiSearchButtonEnabled,
   onAiSearchButtonChange,
   startFullscreen,
@@ -1151,7 +1155,7 @@ const MainContentArea: React.FC<{
                 Trash Collection
               </h2>
               <div style={{ fontSize: '9px', color: 'var(--app-fg-dim, #8a8a8f)', marginTop: '4px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                Items in trash are soft-deleted and permanently purged after 30 days.
+                Items stay in Trash for 30 days, then go to the Windows Recycle Bin. Drives without one keep them here.
               </div>
             </div>
             {trashedFiles.length > 0 && (
@@ -1539,6 +1543,32 @@ const MainContentArea: React.FC<{
                   />
                 </SettingRow>
               </SettingsCard>
+
+              <SettingsCard
+                id="deleting"
+                icon={<Trash2 size={16} />}
+                title="Deleting files"
+                description="Deleted files wait in DiskFrame Trash for 30 days, where you can restore them."
+              >
+                <SettingRow
+                  label="Empty Trash and Delete Forever"
+                  hint={
+                    deleteMode === 'permanent'
+                      ? 'Files are deleted for good, also on drives with no Recycle Bin such as USB sticks and SD cards. This cannot be undone.'
+                      : 'Files go to the Windows Recycle Bin. Drives without one (USB sticks, SD cards, network shares) keep the files in Trash instead.'
+                  }
+                >
+                  <GlassSelect
+                    label="What Empty Trash and Delete Forever do"
+                    value={deleteMode}
+                    onChange={onDeleteModeChange}
+                    options={[
+                      { value: 'recycle', label: 'Move to Recycle Bin' },
+                      { value: 'permanent', label: 'Delete permanently' }
+                    ]}
+                  />
+                </SettingRow>
+              </SettingsCard>
             </div>
 
             <div className="settings-col">
@@ -1591,7 +1621,7 @@ const MainContentArea: React.FC<{
                 Trash Collection
               </h2>
               <div style={{ fontSize: '9px', color: 'var(--app-fg-dim, #8a8a8f)', marginTop: '4px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                Items in trash are soft-deleted and permanently purged after 30 days.
+                Items stay in Trash for 30 days, then go to the Windows Recycle Bin. Drives without one keep them here.
               </div>
             </div>
           </div>
@@ -1920,6 +1950,13 @@ export default function App(): React.JSX.Element {
   )
   const closeTransfer = useCallback(() => setTransfer(null), [])
   const [toastMsg, setToastMsg] = useState<string | null>(null)
+  // Settings > Deleting files. Main reads its own stored copy when it deletes;
+  // this one only words the Settings row and the Trash confirmations.
+  const [deleteMode, setDeleteMode] = useState<'recycle' | 'permanent'>('recycle')
+  const handleDeleteModeChange = useCallback((mode: 'recycle' | 'permanent') => {
+    setDeleteMode(mode)
+    void window.api.setDeleteMode(mode).then(setDeleteMode)
+  }, [])
   const [indexingFolder, setIndexingFolder] = useState(false)
 
   // The one signal that hides gallery chrome. `lightbox` is the shared
@@ -2292,6 +2329,10 @@ export default function App(): React.JSX.Element {
     window.api.getViewOrder()
       .then((order) => setViewOrder(order === 'reverse' ? 'reverse' : 'default'))
       .catch((err) => console.error('Error loading view order preference:', err))
+
+    window.api.getDeleteMode?.()
+      .then(setDeleteMode)
+      .catch((err) => console.error('Error loading delete mode:', err))
 
     window.api.getHoverPreviews()
       .then((enabled) => setHoverPreviewsEnabled(enabled !== false))
@@ -3452,6 +3493,8 @@ export default function App(): React.JSX.Element {
           thumbVersion={thumbVersion}
           hoverPreviewsEnabled={hoverPreviewsEnabled}
           onHoverPreviewsChange={handleHoverPreviewsChange}
+          deleteMode={deleteMode}
+          onDeleteModeChange={handleDeleteModeChange}
           aiSearchButtonEnabled={aiSearchButtonEnabled}
           onAiSearchButtonChange={handleAiSearchButtonChange}
           startFullscreen={startFullscreen}
@@ -3920,7 +3963,7 @@ export default function App(): React.JSX.Element {
               Move this file to Trash?
             </div>
             <div style={{ fontSize: '11px', color: 'var(--app-fg-dim, #8a8a8f)', lineHeight: 1.5 }}>
-              The file "{fileToDelete.name}" will be moved to DiskFrame Trash. It will be permanently deleted after 30 days.
+              The file "{fileToDelete.name}" will be moved to DiskFrame Trash, where you can restore it for 30 days.
             </div>
             <div style={{ display: 'flex', gap: '12px', justifyContent: 'center', marginTop: '8px' }}>
               <button
@@ -3989,7 +4032,7 @@ export default function App(): React.JSX.Element {
               Move selected files to Trash?
             </div>
             <div style={{ fontSize: '11px', color: 'var(--app-fg-dim, #8a8a8f)', lineHeight: 1.5 }}>
-              Are you sure you want to move the {selected.size} selected files to Trash? They will be permanently deleted after 30 days.
+              Are you sure you want to move the {selected.size} selected files to Trash? You can restore them from Trash for 30 days.
             </div>
             <div style={{ display: 'flex', gap: '12px', justifyContent: 'center', marginTop: '8px' }}>
               <button
@@ -4055,10 +4098,12 @@ export default function App(): React.JSX.Element {
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', fontSize: '16px', fontWeight: 700, color: '#e11d2e', textTransform: 'uppercase', letterSpacing: '1px' }}>
-              <AlertTriangle size={18} /> Permanent Deletion
+              <AlertTriangle size={18} /> {deleteMode === 'permanent' ? 'Permanent Deletion' : 'Delete from Trash'}
             </div>
             <div style={{ fontSize: '11px', color: 'var(--app-fg-dim, #8a8a8f)', lineHeight: 1.5 }}>
-              Are you sure you want to permanently delete "{fileToDeletePermanently.name}"? This will move the file to the OS Recycle Bin.
+              {deleteMode === 'permanent'
+                ? `"${fileToDeletePermanently.name}" will be deleted permanently. It will not go to the Recycle Bin and cannot be undone.`
+                : `"${fileToDeletePermanently.name}" will be moved to the Windows Recycle Bin.`}
             </div>
             <div style={{ display: 'flex', gap: '12px', justifyContent: 'center', marginTop: '8px' }}>
               <button
@@ -4072,7 +4117,12 @@ export default function App(): React.JSX.Element {
                 onClick={async () => {
                   try {
                     const res = await window.electron.ipcRenderer.invoke('delete-files-permanently', [{ path: fileToDeletePermanently.path, volumeId: fileToDeletePermanently.volume_id }])
-                    if (res?.failed?.length) setToastMsg(`Could not delete "${fileToDeletePermanently.name}" - it is still in Trash (drive offline, or it has no Recycle Bin)`)
+                    if (res?.failed?.length)
+                      setToastMsg(
+                        deleteMode === 'permanent'
+                          ? `Could not delete "${fileToDeletePermanently.name}" - it is still in Trash (drive offline, or the file is in use)`
+                          : `Could not delete "${fileToDeletePermanently.name}" - it is still in Trash (drive offline, or it has no Recycle Bin)`
+                      )
                     refreshTrash()
                   } catch (err) {
                     console.error(err)
@@ -4090,7 +4140,7 @@ export default function App(): React.JSX.Element {
                   padding: '10px'
                 }}
               >
-                Delete Forever
+                {deleteMode === 'permanent' ? 'Delete Forever' : 'Move to Recycle Bin'}
               </button>
             </div>
           </div>
@@ -4134,7 +4184,9 @@ export default function App(): React.JSX.Element {
               <AlertTriangle size={18} /> Empty Trash Bin
             </div>
             <div style={{ fontSize: '11px', color: 'var(--app-fg-dim, #8a8a8f)', lineHeight: 1.5 }}>
-              Are you sure you want to permanently delete all {trashCount} items in the trash? This will move the files physically to the OS Recycle Bin.
+              {deleteMode === 'permanent'
+                ? `${trashCount === 1 ? 'The 1 item' : `All ${trashCount} items`} in Trash will be deleted permanently. Nothing goes to the Recycle Bin and this cannot be undone.`
+                : `${trashCount === 1 ? 'The 1 item' : `All ${trashCount} items`} in Trash will be moved to the Windows Recycle Bin.`}
             </div>
             <div style={{ display: 'flex', gap: '12px', justifyContent: 'center', marginTop: '8px' }}>
               <button
@@ -4149,7 +4201,10 @@ export default function App(): React.JSX.Element {
                   try {
                     if (currentDriveRef.current) {
                       const res = await window.electron.ipcRenderer.invoke('empty-trash', currentDriveRef.current)
-                      if (res?.left) setToastMsg(`${res.left} item${res.left > 1 ? 's' : ''} could not be sent to the Recycle Bin and ${res.left > 1 ? 'are' : 'is'} still in Trash`)
+                      if (res?.left)
+                        setToastMsg(
+                          `${res.left} item${res.left > 1 ? 's' : ''} could not be ${deleteMode === 'permanent' ? 'deleted' : 'sent to the Recycle Bin'} and ${res.left > 1 ? 'are' : 'is'} still in Trash`
+                        )
                     }
                     refreshTrash()
                   } catch (err) {

@@ -195,6 +195,9 @@ const api = {
   setTileSize: (size: number) => ipcRenderer.invoke('set-tile-size', size),
   getViewOrder: () => ipcRenderer.invoke('get-view-order'),
   setViewOrder: (order: 'default' | 'reverse') => ipcRenderer.invoke('set-view-order', order),
+  getDeleteMode: (): Promise<'recycle' | 'permanent'> => ipcRenderer.invoke('get-delete-mode'),
+  setDeleteMode: (mode: 'recycle' | 'permanent'): Promise<'recycle' | 'permanent'> =>
+    ipcRenderer.invoke('set-delete-mode', mode),
   getHoverPreviews: () => ipcRenderer.invoke('get-hover-previews'),
   setHoverPreviews: (enabled: boolean) => ipcRenderer.invoke('set-hover-previews', enabled),
   /** The app window's own full screen - not the viewer's. */
