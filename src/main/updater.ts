@@ -116,6 +116,11 @@ export function initUpdates(opts: UpdaterOptions): void {
   // A downloaded update installs when the app quits. Never from an unpackaged
   // run: there is no install to replace, only a developer's machine.
   autoUpdater.autoInstallOnAppQuit = app.isPackaged
+  // DiskFrame publishes only stable releases. electron-updater turns this on
+  // for any build whose version has a pre-release part (1.5.1-rc.5) and then
+  // accepts only releases on that same "rc" channel, so such a build found
+  // none and said "No published versions on GitHub".
+  autoUpdater.allowPrerelease = false
   autoUpdater.logger = { info: (m) => log(`updates: ${m}`), warn: (m) => log(`updates: ${m}`), error: (m) => log(`updates: ${m}`), debug: () => {} }
 
   const download = (): void => {
