@@ -107,6 +107,26 @@ before uploading and again on the published assets.
    issue) cannot be exported as a `.pfx`; that needs the CA's signing tool in
    the workflow instead.
 
+4. **Usage counts and crash summaries (off until you decide).** A build sends
+   nothing and never asks unless it was built with a PostHog project key. The
+   key is baked in at build time from `DF_POSTHOG_KEY` (the release workflow
+   passes the repository secret of that name); without it Settings → Privacy
+   only explains that nothing is sent. Before setting the secret:
+   - Publish a privacy policy that matches what `src/main/analytics.ts`
+     sends: the allowlisted events (`app_started`, `update_installed`,
+     `feature_used`, `crash`) and their fields, a random install ID made only
+     on consent, PostHog EU (`eu.i.posthog.com`) as processor, geo-IP and
+     person profiles switched off, and how to opt out or reset the ID. Link it
+     from the README and the release notes.
+   - Create an EU-hosted PostHog project and use its **project API key**
+     (`phc_…`, write-only by design). Never use a personal API key.
+   - `gh secret set DF_POSTHOG_KEY` (repository secret, read by the build job).
+   - Add a "Help improve DiskFrame" section to that release's notes, saying
+     what is and is never sent and that the question is asked once.
+
+   `DF_ANALYTICS_ENDPOINT` points a development run at a local capture server
+   (`127.0.0.1` or `localhost` only) and is ignored by packaged builds.
+
 ## Cutting a release
 
 1. Bump `version` in `package.json`, write `docs/RELEASE_NOTES_X.Y.Z.md`,

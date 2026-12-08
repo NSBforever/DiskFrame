@@ -35,7 +35,7 @@
 
 ## Download
 
-**[Download DiskFrame 1.6.0 for Windows](https://github.com/NSBforever/DiskFrame/releases/latest/download/diskframe-1.6.0-setup.exe)** (installer, 270 MB). A portable build that runs without installing is on the [release page](https://github.com/NSBforever/DiskFrame/releases/latest).
+**[Download DiskFrame 1.6.0 for Windows](https://github.com/NSBforever/DiskFrame/releases/latest/download/diskframe-1.6.0-setup.exe)** (installer, 290 MB). A portable build that runs without installing is on the [release page](https://github.com/NSBforever/DiskFrame/releases/latest).
 
 The installer is not code-signed yet, so Windows SmartScreen may say "Windows protected your PC". Choose **More info**, then **Run anyway**. Your catalogue and thumbnails live in `%APPDATA%\diskframe`; upgrading or uninstalling leaves them in place.
 
