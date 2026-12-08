@@ -18,7 +18,7 @@ import { cachedReleases, compareVersions, parseReleases, shouldShowWhatsNew, typ
 import { buildEvent, canSend, newInstallId } from './analytics'
 import type { PrivacyPrefs } from './scanner'
 
-const RELEASES_URL = 'https://api.github.com/repos/NSBforever/DiskFrame/releases?per_page=30'
+const RELEASES_URL = 'https://api.github.com/repos/NSBforever/DiskFrame-releases/releases?per_page=30'
 const POSTHOG_CAPTURE = 'https://eu.i.posthog.com/i/v0/e/'
 
 type Fetch = (

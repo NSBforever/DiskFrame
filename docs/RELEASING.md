@@ -127,6 +127,26 @@ before uploading and again on the published assets.
    `DF_ANALYTICS_ENDPOINT` points a development run at a local capture server
    (`127.0.0.1` or `localhost` only) and is ignored by packaged builds.
 
+5. **Releases repository (required before the next release).** Installed
+   copies from 1.6.0 on update from the public
+   [NSBforever/DiskFrame-releases](https://github.com/NSBforever/DiskFrame-releases)
+   (`publish` in `electron-builder.yml`), which holds only installers and
+   notes, so this source repository can be private. Copies on 1.5.0 and older
+   still read **this** repository, so the `publish` job drafts every release
+   in both.
+   - Create a fine-grained personal access token: repository access **only**
+     `NSBforever/DiskFrame-releases`, permission **Contents: read and write**,
+     an expiry you will notice. Store it as `DF_RELEASES_TOKEN` in the
+     `release` environment: `gh secret set DF_RELEASES_TOKEN --env release`.
+   - **When this repository can go private:** after 1.6.0 is published in both
+     places and most installed copies have updated to it (they then read the
+     releases repository). A copy still on 1.5.0 or older when you switch can
+     no longer update by itself; its owner downloads the installer from the
+     releases repository once. Until then keep this repository public. The
+     draft here can be dropped from `release.yml` after the switch.
+   - Update History in 1.6.0 lists the releases in the releases repository,
+     so it starts at 1.6.0.
+
 ## Cutting a release
 
 1. Bump `version` in `package.json`, write `docs/RELEASE_NOTES_X.Y.Z.md`,
@@ -171,7 +191,10 @@ before uploading and again on the published assets.
    and a compiled `build/Release` binary is loaded in preference to the
    prebuilt one in `prebuilds/`; both are Node-API, so either works in Electron.
 4. **Try the draft.** Download its installer, install over the previous
-   version, open a drive, play a video. Then press **Publish** on the draft.
+   version, open a drive, play a video. Then press **Publish** on **both**
+   drafts: the one in NSBforever/DiskFrame-releases (copies on 1.6.0 and
+   later) and the one here (copies on 1.5.0 and older, while this repository
+   is public).
 5. Publishing triggers the `published` job, which downloads the public assets
    and verifies them once more. Installed copies notice the release within six
    hours, or at their next start.

@@ -16,9 +16,9 @@ const { GitHubProvider } = req('./out/providers/GitHubProvider')
 
 const FEED = `<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
-  <entry><link rel="alternate" type="text/html" href="https://github.com/NSBforever/DiskFrame/releases/tag/v1.6.0"/><title>DiskFrame 1.6.0</title></entry>
-  <entry><link rel="alternate" type="text/html" href="https://github.com/NSBforever/DiskFrame/releases/tag/build-deps"/><title>Build dependencies</title></entry>
-  <entry><link rel="alternate" type="text/html" href="https://github.com/NSBforever/DiskFrame/releases/tag/v1.5.0"/><title>DiskFrame 1.5.0</title></entry>
+  <entry><link rel="alternate" type="text/html" href="https://github.com/NSBforever/DiskFrame-releases/releases/tag/v1.6.0"/><title>DiskFrame 1.6.0</title></entry>
+  <entry><link rel="alternate" type="text/html" href="https://github.com/NSBforever/DiskFrame-releases/releases/tag/build-deps"/><title>Build dependencies</title></entry>
+  <entry><link rel="alternate" type="text/html" href="https://github.com/NSBforever/DiskFrame-releases/releases/tag/v1.5.0"/><title>DiskFrame 1.5.0</title></entry>
 </feed>`
 const LATEST_YML = `version: 1.6.0
 files:
@@ -41,7 +41,7 @@ const executor = {
 }
 const latest = (version: string, allowPrerelease: boolean): Promise<{ version: string }> =>
   new GitHubProvider(
-    { provider: 'github', owner: 'NSBforever', repo: 'DiskFrame' },
+    { provider: 'github', owner: 'NSBforever', repo: 'DiskFrame-releases' },
     { currentVersion: new semver.SemVer(version), allowPrerelease, channel: null },
     { executor, isUseMultipleRangeRequest: true, platform: 'win32' }
   ).getLatestVersion()

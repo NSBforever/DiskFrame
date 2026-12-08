@@ -52,5 +52,6 @@
 ### Updating
 - **From 1.1.0 or later:** DiskFrame offers this update by itself. Your library, thumbnails, favourites, collections and settings are kept. The first time each drive is opened, DiskFrame looks through it once more to pick up your music; after that it behaves as before.
 - **From 1.0.0 or 1.0.1:** download `diskframe-1.6.0-setup.exe` below and run it once; your library and settings are kept, and later versions arrive automatically.
+- **Where updates come from:** from this version on, DiskFrame updates from [NSBforever/DiskFrame-releases](https://github.com/NSBforever/DiskFrame-releases), which holds the installers. Nothing to do on your side. Settings → Updates → Update History starts at 1.6.0.
 
 Windows 10/11, 64-bit. The installer is not code-signed yet, so Windows SmartScreen may show "Windows protected your PC" the first time: choose **More info → Run anyway**.

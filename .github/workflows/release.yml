@@ -123,7 +123,31 @@ jobs:
           node scripts/verify-release.cjs dist
           node scripts/sign-update.mts dist --check
 
-      - name: Create the draft release
+      # Installed copies from 1.6.0 on update from the public releases repository
+      # (electron-builder.yml `publish`), so this source repository can be
+      # private. DF_RELEASES_TOKEN is a fine-grained token for that one
+      # repository (Contents: read and write), a secret of the `release`
+      # environment like the signing key.
+      - name: Create the draft release in the releases repository
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.DF_RELEASES_TOKEN }}
+          RELEASES_REPO: NSBforever/DiskFrame-releases
+        run: |
+          if [ -z "$GH_TOKEN" ]; then echo "::error::DF_RELEASES_TOKEN is not set in the release environment"; exit 1; fi
+          v="${GITHUB_REF_NAME#v}"
+          notes=(--generate-notes)
+          [ -f "docs/RELEASE_NOTES_$v.md" ] && notes=(--notes-file "docs/RELEASE_NOTES_$v.md")
+          # No --verify-tag: that repository has no source, so the tag is made there on publishing.
+          gh release create "$GITHUB_REF_NAME" --repo "$RELEASES_REPO" --draft --title "DiskFrame $v" "${notes[@]}" \
+            "dist/diskframe-$v-setup.exe" \
+            "dist/diskframe-$v-setup.exe.blockmap" \
+            "dist/latest.yml" \
+            "dist/diskframe $v.exe"
+
+      # 1.5.0 and older still read this repository. Publish this copy too while
+      # it is public, so they reach a version that reads the releases repository.
+      - name: Create the draft release here, for 1.5.0 and older
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
