@@ -18,11 +18,16 @@ jobs:
     if: github.event_name == 'push'
     runs-on: windows-latest
     timeout-minutes: 45
+    # Read-only on purpose: npm ci runs the install scripts of every
+    # dependency, so nothing in this job may hold a token that can change
+    # releases. The publish job below creates the draft from the artifact.
     permissions:
-      contents: write # create the draft release
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
@@ -67,7 +72,7 @@ jobs:
       - name: Verify the release files
         run: node scripts/verify-release.cjs dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: diskframe-${{ github.ref_name }}
           path: |
@@ -76,6 +81,45 @@ jobs:
             dist/latest.yml
           if-no-files-found: error
           retention-days: 14
+
+  # The only job that can write releases. It installs no packages and runs no
+  # build: it takes the built files, checks them again, and creates the draft.
+  # The `release` environment is where a required reviewer can be added
+  # (Settings -> Environments) so a draft needs the owner's approval too.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write # create the draft release
+    steps:
+      # Only for the release notes and scripts/verify-release.cjs (Node built-ins only).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: diskframe-${{ github.ref_name }}
+          path: dist
+      - name: Verify the release files
+        run: node scripts/verify-release.cjs dist
+
+      # Installed copies refuse an update without DiskFrame's signature
+      # (src/main/updateSignature.ts). The key is a secret of the `release`
+      # environment, so only this job sees it. No key, or a key the app does
+      # not list, fails here rather than shipping an update nobody can install.
+      - name: Sign the update
+        env:
+          DF_UPDATE_SIGNING_KEY: ${{ secrets.DF_UPDATE_SIGNING_KEY }}
+        run: node scripts/sign-update.mts dist
+      - name: Verify the signed release files
+        run: |
+          node scripts/verify-release.cjs dist
+          node scripts/sign-update.mts dist --check
 
       - name: Create the draft release
         shell: bash
@@ -102,15 +146,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event.release.tag_name }}
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       - name: Download the published assets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download "${{ github.event.release.tag_name }}" --repo "$GITHUB_REPOSITORY" --dir published
+          # Through env, never ${{ }} inside the script: a tag name is text
+          # someone typed, and the shell must not parse it as code.
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir published
       - name: Verify what users will get
-        run: node scripts/verify-release.cjs published
+        run: |
+          node scripts/verify-release.cjs published
+          node scripts/sign-update.mts published --check

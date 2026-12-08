@@ -83,7 +83,7 @@ test('safePathList keeps real and Unicode paths, drops unsafe ones', () => {
 })
 
 test('generated-asset exclusion is case-insensitive on real-shaped paths', () => {
-  const thumb = j('C:', 'Users', 'nagir', 'AppData', 'Roaming', 'diskframe', 'thumbs', 'a.jpg')
+  const thumb = j('C:', 'Users', 'user', 'AppData', 'Roaming', 'diskframe', 'thumbs', 'a.jpg')
   assert.equal(isGeneratedAsset(thumb), true)
   assert.equal(isGeneratedAsset(thumb.toUpperCase()), true)
   // User media in a folder that merely contains the word is not generated.

@@ -34,7 +34,68 @@ before uploading and again on the published assets.
    To change mpv: replace the asset and commit the new checksum
    (`sha256sum resources/bin/win/mpv.exe`).
 
-2. **Code signing (optional, not set up).** No certificate exists yet, so
+2. **Update signing (required before the next release).** Installed copies
+   install an update only if `latest.yml` carries a valid Ed25519
+   `diskframeSignature` from a key listed in `UPDATE_PUBLIC_KEYS`
+   (`src/main/updateSignature.ts`). The `publish` job signs with the
+   `DF_UPDATE_SIGNING_KEY` secret of the `release` environment and fails if
+   that secret is missing, does not match a listed key, or if fewer than two
+   keys are listed.
+
+   **Two keys, two roles.** Both public keys go into `UPDATE_PUBLIC_KEYS`
+   before the first signed release; installed copies trust both equally.
+
+   | Key | Private half lives | Used for |
+   |---|---|---|
+   | signing key | `DF_UPDATE_SIGNING_KEY` secret of the `release` environment, plus an offline backup | every release |
+   | recovery key | offline only (password manager / USB), never in GitHub | only the release that replaces a lost or leaked signing key |
+
+   Set up once, in this order:
+   1. Protect the environment first (Settings → Environments → `release`):
+      yourself as required reviewer; deployment branches and tags: only tags
+      matching `v*`. Add a tag ruleset so only you create `v*` tags. Without
+      this, anyone who can push a tag runs code that holds the key.
+   2. Make both keys on your own PC, outside this repository and outside
+      OneDrive. Each command prints only the public key:
+
+      ```bash
+      node scripts/update-signing-key.mts "%USERPROFILE%\Documents\df-update-signing.pem"
+      node scripts/update-signing-key.mts "%USERPROFILE%\Documents\df-update-recovery.pem"
+      ```
+
+   3. Put both public keys into `UPDATE_PUBLIC_KEYS` (signing first) and commit.
+   4. Store only the signing key in GitHub (the file is read, never shown):
+
+      ```bash
+      gh secret set DF_UPDATE_SIGNING_KEY --env release < "%USERPROFILE%\Documents\df-update-signing.pem"
+      ```
+
+   5. Copy both `.pem` files to offline storage, then delete them from disk.
+
+   **Planned rotation** (no compromise): ship a release, signed with the
+   current key, whose list adds the new signing key. Change the secret to the
+   new key. A later release drops the old public key.
+
+   **Recovery** (signing key lost or leaked): there is no revocation, so act at
+   once. Build a release whose list is `[recovery, new signing key]`, sign it
+   by hand with the recovery key (`DF_UPDATE_SIGNING_KEY="$(cat recovery.pem)"
+   node scripts/sign-update.mts dist`), publish it, and put the new signing key
+   in the secret. Copies that install it refuse the old key from then on.
+   Until they update, a leaked key still works against them. Then make a new
+   recovery key and ship its public key in the next release.
+
+   **The bridge release and when verification becomes mandatory.** The bridge
+   is the first published release built from code that contains
+   `src/main/updateSignature.ts`. It must itself be signed (the workflow
+   insists). Copies on 1.5.0 or anything older have no check: they take the
+   bridge like any update, protected only by `latest.yml`'s checksum, and
+   ignore the `diskframeSignature` line. From the bridge on there is no grace
+   period and no switch: every later update must carry a valid signature, or
+   it is deleted and not installed. A signed release can still be re-served
+   later by someone with write access to the releases, but only if it is newer
+   than what a copy has installed.
+
+3. **Code signing (optional, not set up).** No certificate exists yet, so
    builds are unsigned and Windows SmartScreen warns on first run. To sign,
    add two repository secrets and nothing else changes:
    - `CSC_LINK`: the code-signing certificate as a base64-encoded `.pfx`
@@ -68,8 +129,27 @@ before uploading and again on the published assets.
    `package.json`; runs typecheck and tests; fetches and verifies mpv;
    runs `npm run build:win` (whose `afterPack` hook fails if mpv, ffmpeg,
    ffprobe, better-sqlite3 or sharp is missing from the package); runs
-   `verify-release.cjs`; and creates a **draft** release with the four files
-   and the release notes.
+   `verify-release.cjs`; and uploads the files as an artifact. That `build`
+   job is read-only: `npm ci` runs every dependency's install scripts, so it
+   holds no token that can change releases. A separate `publish` job, the only
+   one with `contents: write`, installs nothing; it downloads the artifact,
+   runs `verify-release.cjs` again and creates a **draft** release with the
+   four files and the release notes. It runs in the `release` environment:
+   add yourself as a required reviewer there (Settings -> Environments) to
+   approve each draft. Until a reviewer is added there, the environment exists but
+   adds no approval step. `src/main/workflowSecurity.test.ts` keeps this split.
+   What `verify-release.cjs` proves is that the four files agree with each
+   other, not that they were built from untampered code: an install script in
+   the build job could still change the installer and regenerate `latest.yml`.
+   After verifying, `publish` signs the installer for the app's own update
+   check (`scripts/sign-update.mts`). That stops anyone who can only write
+   releases (a stolen GitHub token, an install script) from shipping an
+   update. It cannot vouch for a tampered build, because the build's output is
+   what gets signed; Authenticode signing in an isolated job would narrow that
+   further.
+   better-sqlite3: CI's `npm ci` compiles it (Visual Studio is on the runner),
+   and a compiled `build/Release` binary is loaded in preference to the
+   prebuilt one in `prebuilds/`; both are Node-API, so either works in Electron.
 4. **Try the draft.** Download its installer, install over the previous
    version, open a drive, play a video. Then press **Publish** on the draft.
 5. Publishing triggers the `published` job, which downloads the public assets
@@ -91,6 +171,13 @@ npm run build:win
 node scripts/verify-release.cjs
 ```
 
+then sign (installed copies refuse an unsigned update), with the key file
+read into the environment for that one command:
+
+```bash
+DF_UPDATE_SIGNING_KEY="$(cat /path/to/diskframe-update-signing.pem)" node scripts/sign-update.mts dist
+```
+
 then `gh release create vX.Y.Z --draft` with the four files from `dist/`.
 `build:win` passes `--publish never`; building never uploads anything.
 
@@ -99,8 +186,10 @@ then `gh release create vX.Y.Z --draft` with the four files from `dist/`.
 `DF_UPDATE_FEED=<url>` points the updater at any folder that serves a
 `latest.yml`, instead of GitHub. `scratch/perf/updfeed.js` serves one for a
 pretend version (optionally with a wrong checksum, or slowly), and
-`scratch/perf/_upd.js` drives the notice through it. In an unpackaged run a
-download is verified but never installed. With a packaged build, force-kill it
+`scratch/perf/_upd.js` drives the notice through it. A download is installable
+only with a valid signature, so a test feed needs a build that lists a test
+public key, and its `latest.yml` signed with that key (never the real one).
+In an unpackaged run a download is verified but never installed. With a packaged build, force-kill it
 afterwards rather than closing it (closing installs the download) and delete
 `%LOCALAPPDATA%\diskframe-updater\pending`.
 

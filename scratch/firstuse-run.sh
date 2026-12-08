@@ -26,9 +26,9 @@
 # 2 TB or 10 TB drive; that remains unverified until the owner authorises it.
 set -u
 
-ROOT="C:\\Users\\nagir\\AppData\\Local\\Temp\\diskframe-firstuse"
-ROOT_SH="/c/Users/nagir/AppData/Local/Temp/diskframe-firstuse"
-APP="/c/Users/nagir/AppData/Local/Programs/diskframe/diskframe.exe"
+ROOT="$(cygpath -w "$LOCALAPPDATA")\\Temp\\diskframe-firstuse"
+ROOT_SH="$(cygpath -u "$LOCALAPPDATA")/Temp/diskframe-firstuse"
+APP="$(cygpath -u "$LOCALAPPDATA")/Programs/diskframe/diskframe.exe"
 ELECTRON="./node_modules/electron/dist/electron.exe"
 PORT=9223
 PHOTOS="${PHOTOS:-300}"

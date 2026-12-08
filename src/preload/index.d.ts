@@ -1,4 +1,3 @@
-import { ElectronAPI } from '@electron-toolkit/preload'
 import type { UpdateMode, UpdateState } from '../main/updateState'
 import type { CalendarStatus, DayFile, EventDetail, EventsList, LinkOp } from '../main/calendarTypes'
 import type { CollectionCard, CollectionKind, CollectionStatus, FileRef } from '../main/collections'
@@ -79,7 +78,6 @@ type LibraryQueryLike = {
 
 declare global {
   interface Window {
-    electron: ElectronAPI
     api: {
       getDrives: () => void
       getDriveFileCounts: () => Promise<Record<string, number>>
@@ -104,6 +102,17 @@ declare global {
       ejectDrive: (letter: string) => Promise<EjectAnswer>
       /** An eject of these letters is starting: anything showing their files must let go. */
       onDriveEjecting: (callback: (data: { letters: string[] }) => void) => () => void
+      rescanDrive: (drivePath: string) => void
+      revealFile: (filePath: string) => void
+      getTrashedFiles: (drivePath: string) => Promise<ScannedFile[]>
+      getTrashCount: (drivePath: string) => Promise<number>
+      /** Moves to DiskFrame's Trash (a row flag; nothing on disk moves). */
+      trashFiles: (refs: unknown[]) => Promise<{ success?: string[]; failed?: string[] }>
+      restoreFiles: (refs: unknown[]) => Promise<{ success?: string[]; failed?: string[] }>
+      /** To the Windows Recycle Bin (fixed disks only), or deleted outright when
+       *  Settings > Deleting files says so (see recycleBin.ts). */
+      deleteFilesPermanently: (refs: unknown[]) => Promise<{ success?: string[]; failed?: string[] }>
+      emptyTrash: (drivePath: string) => Promise<{ success: boolean; count: number; left: number }>
       onDriveOpened: (
         callback: (data: {
           drive: string

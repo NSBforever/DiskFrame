@@ -3,6 +3,7 @@ import { join } from 'path'
 import * as fs from 'fs'
 import { spawn, ChildProcess } from 'child_process'
 import * as net from 'net'
+import { isAllowedMpvCommand } from './validation'
 
 let mpvWindow: BrowserWindow | null = null
 let mpvProcess: ChildProcess | null = null
@@ -228,10 +229,10 @@ export async function initMpv(
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
-      // Same as the main window: the shared preload uses Node APIs, so a
-      // sandboxed renderer refuses to load it ("Unable to load preload
-      // script") and window.api is undefined in the overlay.
-      sandbox: false,
+      // Sandboxed like the main window. The shared preload requires nothing
+      // but 'electron' now; it used to require @electron-toolkit/preload at
+      // runtime, which a sandboxed preload cannot load.
+      sandbox: true,
       preload: join(__dirname, '../preload/index.js')
     }
   })
@@ -509,6 +510,11 @@ function setupIpcListeners(socket: net.Socket, hostWindow: BrowserWindow, mySess
  *                                    paused on the last frame
  */
 export function sendMpvCommand(command: string, args: any[]) {
+  // From the renderer: only playback control, never run/load/reconfigure.
+  if (!isAllowedMpvCommand(command, args)) {
+    console.warn('[mpvManager] refused mpv command', typeof command === 'string' ? command.slice(0, 40) : typeof command)
+    return
+  }
   if (!ipcSocket || ipcSocket.destroyed) {
     console.warn('[mpvManager] Cannot send command, socket not connected')
     // The renderer thinks it is still playing something. Say so, rather than

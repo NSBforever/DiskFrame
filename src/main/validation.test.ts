@@ -1,5 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import {
   isSafeLocalPath,
   normalizeDrive,
@@ -11,8 +13,79 @@ import {
   isIndexableMedia,
   canHaveThumbnail,
   isGeneratedAsset,
-  isIndexableUserMedia
+  isIndexableUserMedia,
+  isAllowedMpvCommand
 } from './validation.ts'
+
+// Security finding E-1: mpv's JSON IPC also accepts `run`, `subprocess`,
+// `loadfile <url>`, `load-script` and more. The renderer may only drive playback.
+test('isAllowedMpvCommand admits exactly what the viewer and overlay send', () => {
+  const ok: [string, unknown[]][] = [
+    ['seek', [12.5, 'absolute']],
+    ['seek', [0, 'absolute']],
+    ['cycle', ['sub']],
+    ['set_property', ['pause', true]],
+    ['set_property', ['mute', false]],
+    ['set_property', ['volume', 37]],
+    ['set_property', ['speed', 1.5]],
+    ['set_property', ['aid', 2]],
+    ['set_property', ['sid', 1]],
+    ['set_property', ['sid', 'no']],
+    ['set_property', ['sub-back-color', '#000000CC']],
+    ['set_property', ['sub-color', '#FFFF00']],
+    ['add', ['sub-scale', 0.1]],
+    ['add', ['sub-scale', -0.1]],
+    ['frame-step', []],
+    ['frame-back-step', []]
+  ]
+  for (const [c, a] of ok) assert.ok(isAllowedMpvCommand(c, a), `${c} ${JSON.stringify(a)}`)
+})
+
+// The allowlist once missed the viewer's frame-step keys. Read every mpv call
+// the viewer and overlay make and require the allowlist to know each command
+// and property, so a new control cannot be silently refused.
+test('every mpv command and property the UI sends is on the allowlist', () => {
+  const src = ['src/renderer/src/components/media-viewer/ImageLoader.tsx', 'resources/overlay/controls.html']
+    .map((f) => readFileSync(join(process.cwd(), f), 'utf8'))
+    .join('\n')
+  const calls = [...src.matchAll(/\b(?:mpv|cmd|sendMpvCommand)\(([^,()]+),\s*(\[[^\]]*\])?/g)]
+  const commands = new Set(calls.flatMap((m) => [...m[1].matchAll(/'([a-z_-]+)'/g)].map((x) => x[1])))
+  const props = new Set([...src.matchAll(/'set_property',\s*\[\s*'([a-z-]+)'/g)].map((m) => m[1]))
+  assert.ok(commands.size >= 5 && props.size >= 6, `parser found ${[...commands]} / ${[...props]}`)
+  const probes: unknown[][] = [[], ['sub'], [0, 'absolute'], ['pause', true], ['sub-scale', 0.1]]
+  for (const c of commands) assert.ok(probes.some((a) => isAllowedMpvCommand(c, a)), `command ${c}`)
+  const values: unknown[] = [true, 1, '#FFFFFF', 'no']
+  for (const p of props) assert.ok(values.some((v) => isAllowedMpvCommand('set_property', [p, v])), `property ${p}`)
+})
+
+test('isAllowedMpvCommand refuses anything that can run code, load or reconfigure', () => {
+  const bad: [unknown, unknown][] = [
+    ['run', ['cmd.exe', '/c', 'calc']],
+    ['subprocess', [{ args: ['calc'] }]],
+    ['loadfile', ['http://example.invalid/x.m3u8']],
+    ['load-script', ['C:\\x.lua']],
+    ['script-message', ['x']],
+    ['quit', []],
+    ['set_property', ['input-ipc-server', '\\\\.\\pipe\\x']],
+    ['set_property', ['stream-open-filename', 'http://x']],
+    ['set_property', ['pause', 'yes']],
+    ['set_property', ['volume', Infinity]],
+    ['set_property', ['volume', 1e6]],
+    ['set_property', ['speed', -1]],
+    ['set_property', ['sid', 'http://x']],
+    ['set_property', ['pause', true, 'extra']],
+    ['seek', ['10', 'absolute']],
+    ['seek', [10, 'absolute+exact', 'x']],
+    ['cycle', ['input-ipc-server']],
+    ['set_property', ['sub-color', 'red; run calc']],
+    ['add', ['volume-max', 1000]],
+    ['add', ['sub-scale', 50]],
+    ['frame-step', [1]],
+    [undefined, undefined],
+    ['seek', 'not-an-array']
+  ]
+  for (const [c, a] of bad) assert.ok(!isAllowedMpvCommand(c, a), `${String(c)} ${JSON.stringify(a)}`)
+})
 
 test('isSafeLocalPath accepts absolute local paths', () => {
   assert.ok(isSafeLocalPath('C:\\Users\\me\\photo.jpg'))

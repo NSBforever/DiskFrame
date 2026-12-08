@@ -1,6 +1,8 @@
 import { app, ipcMain, shell, type BrowserWindow } from 'electron'
 import { autoUpdater } from 'electron-updater'
+import { rm } from 'node:fs/promises'
 import { releaseNotesText, releaseUrl, type UpdateMode, type UpdateState } from './updateState'
+import { SIGNATURE_FIELD, UPDATE_PUBLIC_KEYS, sha512File, sha512FileSync, verifyUpdate } from './updateSignature'
 
 /**
  * Updates from GitHub Releases (electron-builder's `publish: github`).
@@ -16,8 +18,10 @@ import { releaseNotesText, releaseUrl, type UpdateMode, type UpdateState } from 
  *   off     no checks unless the user presses "Check for updates".
  *
  * electron-updater verifies the download against the SHA-512 in the release's
- * latest.yml before it will install it, and resumes or restarts an interrupted
- * download on the next attempt. Nothing about the user's files is sent: the
+ * latest.yml, and resumes or restarts an interrupted download on the next
+ * attempt. Then DiskFrame hashes the file itself and checks the release's
+ * Ed25519 signature (updateSignature.ts): without a valid one the download is
+ * deleted and nothing is installed, not even on quit. Nothing about the user's files is sent: the
  * request is this repository's public release metadata, no account needed.
  *
  * The portable exe can check and announce, but cannot replace itself: for it
@@ -78,6 +82,18 @@ export function initUpdates(opts: UpdaterOptions): void {
   // session: a release with a bad checksum would otherwise be downloaded in
   // full at every background check. 'Try Again' still works.
   let failedVersion: string | undefined
+  // The exact installer that passed the signature check, and its hash. A new
+  // download clears it; installing re-hashes the file against it first, so a
+  // file replaced after the check is never run.
+  let verified: { file: string; sha: string } | undefined
+  const stillVerified = (): boolean => {
+    if (!verified) return false
+    try {
+      return sha512FileSync(verified.file) === verified.sha
+    } catch {
+      return false
+    }
+  }
 
   ipcMain.handle('update-get-state', () => state)
   ipcMain.handle('update-open-release', () => {
@@ -133,8 +149,32 @@ export function initUpdates(opts: UpdaterOptions): void {
     if (state.phase === 'downloading') set({ percent: Math.max(0, Math.min(100, p.percent)) })
   })
   autoUpdater.on('update-downloaded', (i) => {
-    log(`updates: ${i.version} downloaded and verified`)
-    set({ phase: 'ready', version: i.version, percent: 100, error: undefined })
+    // electron-updater attaches its install-on-quit hook right after this event
+    // and reads autoInstallOnAppQuit again when the app quits. Turn it off on
+    // the next tick (after the hook exists) until the signature checks out.
+    process.nextTick(() => {
+      autoUpdater.autoInstallOnAppQuit = false
+    })
+    // Not "ready" until this file is checked, even if an earlier one was.
+    verified = undefined
+    set({ phase: 'downloading', percent: 100, error: undefined })
+    const signature = (i as unknown as Record<string, unknown>)[SIGNATURE_FIELD]
+    void sha512File(i.downloadedFile)
+      .then((sha) => (verifyUpdate(UPDATE_PUBLIC_KEYS, i.version, sha, signature) ? sha : null))
+      .catch(() => null)
+      .then((sha) => {
+        if (!sha) {
+          log(`updates: ${i.version} refused: no valid DiskFrame signature; download deleted`)
+          failedVersion = i.version
+          void rm(i.downloadedFile, { force: true }).catch(() => {})
+          set({ phase: 'error', error: 'the update could not be verified as coming from DiskFrame, so it was discarded.' })
+          return
+        }
+        log(`updates: ${i.version} downloaded; checksum and signature verified`)
+        verified = { file: i.downloadedFile, sha }
+        autoUpdater.autoInstallOnAppQuit = app.isPackaged
+        set({ phase: 'ready', version: i.version, percent: 100, error: undefined })
+      })
   })
 
   const check = async (): Promise<UpdateState> => {
@@ -171,9 +211,25 @@ export function initUpdates(opts: UpdaterOptions): void {
     // Restarting now would cut a copy or a move off part-way.
     if (opts.isBusy()) return { ok: false, reason: 'busy' }
     if (!app.isPackaged) return { ok: false, reason: 'unsupported' }
+    if (!stillVerified()) {
+      log('updates: the installer changed after it was verified; not installing')
+      verified = undefined
+      autoUpdater.autoInstallOnAppQuit = false
+      set({ phase: 'error', error: 'the downloaded update changed after it was checked, so it was not installed.' })
+      return { ok: false, reason: 'not-ready' }
+    }
     // Silent NSIS run, then start DiskFrame again.
     setImmediate(() => autoUpdater.quitAndInstall(true, true))
     return { ok: true }
+  })
+
+  // electron-updater installs on the 'quit' event; 'will-quit' comes first.
+  // Re-check the installer there too (synchronously: the app is exiting).
+  app.on('will-quit', () => {
+    if (verified && autoUpdater.autoInstallOnAppQuit && !stillVerified()) {
+      autoUpdater.autoInstallOnAppQuit = false
+      log('updates: the installer changed after it was verified; not installing on quit')
+    }
   })
 
   const background = (): void => {
