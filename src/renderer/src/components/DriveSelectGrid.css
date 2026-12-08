@@ -495,3 +495,145 @@
   .drive-card-wrap:hover > .drive-eject:not(:disabled) { transform: none; }
   .eject-spin { animation-duration: 2.4s; }
 }
+
+/* ---- "SELECT A DRIVE": frosted liquid-glass display type ----------------
+   The letters are a mask (the word drawn once as SVG text); inside it sit
+   four layers - the light field, vertical glass flutes, a soft horizontal
+   band and the specular under the cursor. Every movement (pointer lean, the
+   idle drift, the specular) is a transform or opacity on those layers, so
+   the compositor moves them and nothing is repainted: painting the clipped
+   gradients every frame ran at 30 fps on a 1.75x display.
+   GlassTitle writes --sx/--sy (pointer, px in the heading) and --px/--py
+   (-1..1). The h1's own text stays real but invisible: it names the heading
+   and gives the box its size; the mask's viewBox is that box in 1/1000 em. */
+@property --px { syntax: '<number>'; inherits: true; initial-value: 0; }
+@property --py { syntax: '<number>'; inherits: true; initial-value: 0; }
+
+.glass-title-wrap {
+  width: 100%;
+  text-align: center;
+  margin-bottom: clamp(8px, 1.6vw, 28px);
+  /* The type is sized against this block, not the window. */
+  container-type: inline-size;
+}
+
+.glass-title {
+  --sx: 0px;
+  --sy: 0px;
+  --glow: 0;
+  position: relative;
+  /* Hugs the word. The side padding leaves room for the slant of the end E. */
+  display: inline-block;
+  padding: 0 0.2em;
+  margin: 0.06em 0 0;
+  font-family: Impact, 'Arial Narrow', sans-serif;
+  font-weight: 400;
+  font-style: italic;
+  font-size: clamp(44px, 14.5cqi, 300px);
+  line-height: 0.95;
+  white-space: nowrap;
+  /* Where masks are missing this is what shows: a solid pale-blue word. */
+  color: #cfe6f7;
+  transition: --px 700ms cubic-bezier(0.22, 1, 0.36, 1), --py 700ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.glass-material {
+  display: none;
+}
+
+@supports (mask-image: url('')) {
+  .glass-title {
+    color: transparent;
+  }
+  .glass-material {
+    display: block;
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    /* Written out, not through a var(): with a var() every pointer move
+       re-resolved the image and re-rasterised the mask. */
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 6322 950' preserveAspectRatio='none'%3E%3Ctext x='3101' y='831' text-anchor='middle' font-family='Impact, Arial Narrow, sans-serif' font-style='italic' font-size='1000' textLength='5922' lengthAdjust='spacingAndGlyphs'%3ESELECT A DRIVE%3C/text%3E%3C/svg%3E") center / 100% 100% no-repeat;
+  }
+  .glass-material > i {
+    position: absolute;
+    /* Just wider than the word, so leaning and drifting never show an edge.
+       Layer area is what the GPU pays for every frame, so no bigger. */
+    inset: 0 -3%;
+    will-change: transform;
+  }
+  /* Deep navy through icy white, a little violet pooling bottom right. */
+  .glass-field {
+    background:
+      radial-gradient(42% 110% at 94% 105%, rgba(92, 70, 210, 0.85), rgba(92, 70, 210, 0) 72%),
+      linear-gradient(100deg, #163a74 4%, #2f6fb4 17%, #79b9e6 32%, #c4e9f9 47%, #86c4ea 61%, #2f63ad 79%, #1a2668 96%);
+  }
+  .glass-material > .glass-field {
+    inset: 0 -6%;
+    transform: translate3d(calc(var(--px) * 1.2%), 0, 0);
+    animation: glass-drift-field 24s steps(120) infinite alternate;
+  }
+  /* Glass flutes: a dark seam, then the curve catching light. They lean
+     against the pointer, the field with it - that difference is the depth. */
+  .glass-flutes {
+    background: repeating-linear-gradient(
+      90deg,
+      rgba(8, 22, 58, 0.45) 0,
+      rgba(160, 210, 240, 0.06) 0.05em,
+      rgba(245, 252, 255, 0.3) 0.105em,
+      rgba(120, 175, 225, 0.04) 0.14em,
+      rgba(8, 22, 58, 0.36) 0.17em
+    );
+    transform: translate3d(calc(var(--px) * -0.06em), 0, 0);
+    animation: glass-drift-flutes 24s steps(120) infinite alternate;
+  }
+  /* The soft horizontal highlight: a strip across the middle, clear at its edges. */
+  .glass-material > .glass-band {
+    inset: 28% 0 auto;
+    height: 44%;
+    background: linear-gradient(180deg, rgba(240, 250, 255, 0), rgba(240, 250, 255, 0.3) 50%, rgba(240, 250, 255, 0));
+    transform: translate3d(0, calc(var(--py) * 18%), 0);
+    animation: glass-drift-band 24s steps(120) infinite alternate;
+  }
+  /* The specular: a soft hot core and a wide cool falloff, centred on the pointer. */
+  .glass-material > .glass-spec {
+    inset: auto;
+    left: 0;
+    top: 0;
+    width: 2.6em;
+    height: 1.9em;
+    margin: -0.95em 0 0 -1.3em;
+    background: radial-gradient(
+      closest-side,
+      rgba(255, 255, 255, 0.95),
+      rgba(255, 255, 255, 0.35) 25%,
+      rgba(206, 234, 255, 0.18) 55%,
+      rgba(206, 234, 255, 0)
+    );
+    transform: translate3d(var(--sx), var(--sy), 0);
+    opacity: var(--glow);
+    transition: opacity 450ms ease-out;
+  }
+}
+
+/* The idle drift: a few pixels over 24 s, on the compositor. Stepped five
+   times a second, each step under a device pixel: between steps nothing
+   changes, so no frame is drawn - a smooth curve redrew the word 90x/s. */
+@keyframes glass-drift-field {
+  to { translate: -3% 0; }
+}
+@keyframes glass-drift-flutes {
+  to { translate: 0.05em 0; }
+}
+@keyframes glass-drift-band {
+  to { translate: 0 12%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* No drift; the light and the lean jump with the pointer instead of easing. */
+  .glass-title,
+  .glass-title .glass-material > i {
+    animation: none;
+    transition: none;
+  }
+}
