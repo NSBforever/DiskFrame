@@ -341,6 +341,17 @@ declare global {
           volumeMatches: boolean | null
         }[]
       >
+      getAudioTags: (
+        filePath: string,
+        volumeId?: string | null
+      ) => Promise<{
+        title: string | null
+        artist: string | null
+        album: string | null
+        year: string | null
+        durationSec: number | null
+        hasArtwork: boolean
+      } | null>
       mediaStatus: (filePath: string, volumeId?: string | null) => Promise<{
         status: 'ok' | 'drive-offline' | 'volume-mismatch' | 'folder-missing' | 'no-access' | 'missing'
         volumeKnown: boolean

@@ -12,13 +12,24 @@
  */
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { orderBand, type BandCandidate, type ScrollDirection } from '../../../main/thumbBand'
-import { AlertTriangle, Check, FileText, Film, Heart, Image as ImageIcon, Play, Unplug } from 'lucide-react'
+import {
+  AlertTriangle,
+  Check,
+  FileText,
+  Film,
+  Heart,
+  Image as ImageIcon,
+  Music,
+  Play,
+  Unplug
+} from 'lucide-react'
 import {
   THUMB_UNAVAILABLE,
   THUMB_VOLUME_OFFLINE,
   THUMB_FOLDER_MISSING,
   THUMB_NO_ACCESS,
   THUMB_NO_PREVIEW,
+  audioExts,
   videoExts
 } from '../../../main/validation'
 import type { ScannedFile } from '../App'
@@ -43,6 +54,7 @@ const LEVEL_TARGETS = [380, 290, 220, 170, 132, 104, 82, 64, 50, 40]
 
 const PHOTO_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.heic', '.gif', '.bmp'])
 const VIDEO_EXTS = new Set(videoExts)
+const AUDIO_EXTS = new Set(audioExts)
 const DOC_EXTS = new Set(['.pdf', '.docx', '.doc', '.txt', '.xlsx', '.pptx', '.csv'])
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v))
@@ -413,6 +425,7 @@ const GridTile = memo(function GridTile({
   const ext = file.ext.toLowerCase()
   const isPhoto = PHOTO_EXTS.has(ext)
   const isVideo = VIDEO_EXTS.has(ext)
+  const isAudio = AUDIO_EXTS.has(ext)
   // Full-size originals are only used as a fallback for formats Chromium can decode.
   const canUseOriginal = isPhoto && ext !== '.heic'
   // 'NO_FILE' is a historical sentinel that older builds wrote into the
@@ -459,7 +472,7 @@ const GridTile = memo(function GridTile({
     !volumeOffline &&
     !folderMissing &&
     !noAccess &&
-    (reportedUnavailable || noPreview || thumbFailed || originalFailed)
+    (reportedUnavailable || (noPreview && !isAudio) || thumbFailed || originalFailed)
   const compact = size < 72
   const reducedMotion = useReducedMotionPref()
   const imgRef = useRef<HTMLImageElement>(null)
@@ -629,7 +642,7 @@ const GridTile = memo(function GridTile({
           <div
             className={
               'pg-placeholder' +
-              (isVideo ? ' is-video' : DOC_EXTS.has(ext) ? ' is-doc' : '') +
+              (isVideo ? ' is-video' : isAudio ? ' is-audio' : DOC_EXTS.has(ext) ? ' is-doc' : '') +
               (unavailable ? ' is-unavailable' : '') +
               (volumeOffline ? ' is-offline' : '')
             }
@@ -647,6 +660,8 @@ const GridTile = memo(function GridTile({
               <AlertTriangle size={compact ? 16 : 24} />
             ) : isVideo ? (
               <Film size={compact ? 16 : 24} />
+            ) : isAudio ? (
+              <Music size={compact ? 16 : 24} />
             ) : DOC_EXTS.has(ext) ? (
               <FileText size={compact ? 16 : 24} />
             ) : (
@@ -674,6 +689,12 @@ const GridTile = memo(function GridTile({
           // letter now). The thumbnail is the one made earlier, from this file.
           <div className="pg-offline-badge" title="Drive not connected">
             <Unplug size={compact ? 8 : 11} />
+          </div>
+        )}
+        {isAudio && showImg && (
+          // Cover art looks like any square photo; the note says it plays.
+          <div className="pg-video-badge">
+            <Music size={compact ? 8 : 10} color="#fff" />
           </div>
         )}
         {isVideo && showImg && !previewReady && (

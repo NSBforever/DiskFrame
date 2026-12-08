@@ -166,6 +166,10 @@
   background: #1b1214;
   color: #e11d2e;
 }
+.pg-placeholder.is-audio {
+  background: #14121b;
+  color: #a78bfa;
+}
 .pg-placeholder.is-doc {
   background: #12181a;
   color: #c8c8d4;

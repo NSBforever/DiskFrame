@@ -11,8 +11,11 @@
  * Pure: the main process keeps the record in userData/index-format.json.
  */
 
-/** 1: up to 1.1.x. 2: 1.2.x (first released as 1.2.1), every video container in validation.videoExts. */
-export const INDEX_FORMAT = 2
+/**
+ * 1: up to 1.1.x. 2: 1.2.x (first released as 1.2.1), every video container in
+ * validation.videoExts. 3: 1.6.0, music and voice recordings (validation.audioExts).
+ */
+export const INDEX_FORMAT = 3
 
 export type IndexFormats = Record<string, number>
 

@@ -114,6 +114,7 @@ import { getMapClusters, getCatalogueVersion } from './scanner'
 import {
   initStreamServer,
   probeMedia,
+  readAudioTags,
   killActiveStream,
   closeStreamServer,
   authorizeStreamPath
@@ -143,7 +144,9 @@ import {
   THUMB_FOLDER_MISSING,
   THUMB_NO_ACCESS,
   THUMB_NO_PREVIEW,
-  videoExts
+  videoExts,
+  audioExts,
+  isAudioExt
 } from './validation'
 import { parseSafeMode, subsystemEnabled } from './runtimeMode'
 import { needsFullWalk, parseIndexFormats, withFormat, type IndexFormats } from './indexFormat'
@@ -165,7 +168,8 @@ import { readLibrary, stopLibraryWorker } from './libraryWorkerClient'
 /** Which extensions go down the ffmpeg path, so video decode time can be
  *  reported separately from photo decode time - they differ by an order of
  *  magnitude and one mean over both explains neither. */
-const VIDEO_THUMB_EXTS = new Set(videoExts)
+// Music cover art comes out of ffmpeg too, so it shares the video lane.
+const VIDEO_THUMB_EXTS = new Set([...videoExts, ...audioExts])
 
 /** Logical cores, with a floor so a failure to read them cannot yield zero. */
 function cpuCount(): number {
@@ -2566,6 +2570,14 @@ app.whenReady().then(() => {
       resolved: a.resolved,
       missingRoot: a.missingRoot ?? null
     }
+  })
+
+  // Title, artist, album and length for the viewer's music player.
+  ipcMain.handle('get-audio-tags', async (_event, raw: unknown, volumeId?: unknown) => {
+    const filePath = typeof raw === 'string' ? raw : ''
+    if (!isSafeLocalPath(filePath) || !isAudioExt(extname(filePath))) return null
+    const a = checkPathAvailability(filePath, rowVolume(volumeId))
+    return a.status === 'ok' ? readAudioTags(a.resolved) : null
   })
 
   ipcMain.handle('drive-availability', async () => {

@@ -240,6 +240,9 @@ const api = {
   driveAvailability: () => ipcRenderer.invoke('drive-availability'),
   /** Why one file would not paint - unavailable, unreadable, or decodable but
    *  broken. Reports only; never deletes a record or moves the file. */
+  /** Tags and length of a music file; null when it cannot be read. */
+  getAudioTags: (filePath: string, volumeId?: string | null) =>
+    ipcRenderer.invoke('get-audio-tags', filePath, volumeId),
   mediaStatus: (
     filePath: string,
     volumeId?: string | null

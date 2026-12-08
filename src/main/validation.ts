@@ -58,7 +58,17 @@ export function isVideoExt(ext: string): boolean {
   return videoExts.includes(ext.toLowerCase())
 }
 export const docExts = ['.pdf', '.docx', '.doc', '.txt', '.xlsx', '.pptx', '.csv']
-export const allExts = [...photoExts, ...videoExts, ...docExts]
+/**
+ * Music and voice recordings. Shown in All files with their cover art (the
+ * thumbnail pass grabs it like a video frame) or a music tile, and played in
+ * the viewer by Chromium's own <audio>: WMA is indexed but Chromium cannot
+ * decode it, so the viewer says so instead of playing it.
+ */
+export const audioExts = ['.mp3', '.m4a', '.flac', '.wav', '.aac', '.ogg', '.opus', '.wma']
+export function isAudioExt(ext: string): boolean {
+  return audioExts.includes(ext.toLowerCase())
+}
+export const allExts = [...photoExts, ...videoExts, ...docExts, ...audioExts]
 /** Photos smaller than this are icons and slivers, not photos. Shared by the
  *  scan and reconciliation so the two cannot disagree about what is indexed. */
 export const MIN_PHOTO_SIZE = 50 * 1024
@@ -75,7 +85,7 @@ export const SKIP_DIRS = [
   'appdata'
 ]
 /** Formats a thumbnail can actually be produced from. */
-export const thumbnailExts = ['.jpg', '.jpeg', '.png', '.webp', '.heic', ...videoExts]
+export const thumbnailExts = ['.jpg', '.jpeg', '.png', '.webp', '.heic', ...videoExts, ...audioExts]
 
 function extensionOf(filePath: string): string {
   const slash = Math.max(filePath.lastIndexOf('\\'), filePath.lastIndexOf('/'))

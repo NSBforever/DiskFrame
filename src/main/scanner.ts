@@ -28,6 +28,7 @@ import {
   hasMediaExtension,
   isGeneratedAsset,
   videoExts,
+  audioExts,
   allExts,
   thumbnailExts
 } from './validation'
@@ -1638,8 +1639,8 @@ export async function generateThumbForFile(
     return (await heicToJpeg(fullPath, thumbPath, { size: THUMB_SIZE, quality: 80 })) ? thumbPath : null
   }
 
-  if (videoExts.includes(lowerExt)) {
-    return generateVideoThumb(fullPath, volumeId)
+  if (videoExts.includes(lowerExt) || audioExts.includes(lowerExt)) {
+    return generateVideoThumb(fullPath, volumeId, audioExts.includes(lowerExt))
   }
 
   return null
@@ -1713,7 +1714,8 @@ function runFfmpegOffMain(args: string[], outPath: string, timeoutMs: number): P
 
 function extractScaledFrame(
   fullPath: string,
-  seekSecs: number | string,
+  /** null: no seek - embedded cover art is dropped by any input seek, even to 0. */
+  seekSecs: number | string | null,
   outPath: string,
   size: number
 ): Promise<boolean> {
@@ -1729,8 +1731,7 @@ function extractScaledFrame(
       '1',
       // Before -i: ffmpeg seeks by keyframe without decoding the frames it
       // skips. After -i it would decode from zero every time.
-      '-ss',
-      seekSecs.toString(),
+      ...(seekSecs === null ? [] : ['-ss', seekSecs.toString()]),
       '-i',
       fullPath,
       '-vframes',
@@ -1790,7 +1791,9 @@ function extractScaledFrame(
 
 async function generateVideoThumb(
   fullPath: string,
-  volumeId?: string | null
+  volumeId?: string | null,
+  /** Music: the "frame" is embedded cover art, a single picture at 0s. */
+  audio = false
 ): Promise<string | null> {
   const thumbPath = thumbKeyFor(fullPath, volumeId).scoped
   const hash = makeHash(fullPath)
@@ -1804,11 +1807,14 @@ async function generateVideoThumb(
     // 0.2s rather than 0: the very first frame of phone video is often black or
     // a partial keyframe. Falling back to 0 covers clips shorter than that and
     // containers whose timestamps do not start at zero.
-    let ok = await extractScaledFrame(fullPath, 0.2, tempOut, THUMB_SIZE)
-    if (!ok) ok = await extractScaledFrame(fullPath, 0, tempOut, THUMB_SIZE)
+    // Music has its cover art or nothing at all: one try, so a library of
+    // songs without art costs one ffmpeg run each, not two.
+    let ok = await extractScaledFrame(fullPath, audio ? null : 0.2, tempOut, THUMB_SIZE)
+    if (!ok && !audio) ok = await extractScaledFrame(fullPath, 0, tempOut, THUMB_SIZE)
 
     if (!ok) {
-      console.warn(`[DIAG:FRAME_EXTRACT_FAILED] for: "${fullPath}"`)
+      // A song without cover art is normal, not a failure worth a log line.
+      if (!audio) console.warn(`[DIAG:FRAME_EXTRACT_FAILED] for: "${fullPath}"`)
       return null
     }
 

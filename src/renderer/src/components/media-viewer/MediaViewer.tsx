@@ -18,7 +18,7 @@ import {
   type Box
 } from '../../../../main/viewerGeometry'
 import { mediaUrl } from '../../../../main/mediaUrl'
-import { videoExts } from '../../../../main/validation'
+import { audioExts, videoExts } from '../../../../main/validation'
 
 const photoExts = ['.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif']
 
@@ -901,7 +901,8 @@ const MediaViewer: React.FC<MediaViewerProps> = ({
           the overlay inside the mpv window - this one is never visible there. */}
       {chromeOn && !isTheatre && (
         <MediaViewerToolbar
-          isVideo={isVideo}
+          // No zoom, rotate or flip for a song (its cover is not the file).
+          isVideo={isVideo || audioExts.includes(file.ext.toLowerCase())}
           fileName={file.name}
           filePath={file.path}
           isFav={isFav}

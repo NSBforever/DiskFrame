@@ -218,7 +218,7 @@ export const MediaViewerToolbar: React.FC<MediaViewerToolbarProps> = ({
       </div>
       )}
 
-      <div style={{ width: '1px', height: '22px', background: 'rgba(255,255,255,0.06)', flexShrink: 0 }} />
+      {!isVideo && <div style={{ width: '1px', height: '22px', background: 'rgba(255,255,255,0.06)', flexShrink: 0 }} />}
 
       {/* Transform Controls - photo only. */}
       {!isVideo && (
@@ -235,7 +235,7 @@ export const MediaViewerToolbar: React.FC<MediaViewerToolbarProps> = ({
       </div>
       )}
 
-      <div style={{ width: '1px', height: '22px', background: 'rgba(255,255,255,0.06)', flexShrink: 0 }} />
+      {!isVideo && <div style={{ width: '1px', height: '22px', background: 'rgba(255,255,255,0.06)', flexShrink: 0 }} />}
 
       {/* Utility Actions */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
