@@ -213,6 +213,8 @@ const api = {
   /** The app window's own full screen - not the viewer's. */
   getWindowFullscreen: (): Promise<boolean> => ipcRenderer.invoke('get-window-fullscreen'),
   setWindowFullscreen: (on: boolean): Promise<boolean> => ipcRenderer.invoke('set-window-fullscreen', on),
+  minimizeWindow: (): Promise<void> => ipcRenderer.invoke('window-minimize'),
+  closeWindow: (): Promise<void> => ipcRenderer.invoke('window-close'),
   /** The viewer's own full screen while it is open; null hands the window back to the app's setting. */
   setViewerFullscreen: (on: boolean | null): Promise<boolean> => ipcRenderer.invoke('set-viewer-fullscreen', on),
   onWindowFullscreenChanged: (cb: (on: boolean) => void) => {

@@ -505,14 +505,14 @@
    gradients every frame ran at 30 fps on a 1.75x display.
    GlassTitle writes --sx/--sy (pointer, px in the heading) and --px/--py
    (-1..1). The h1's own text stays real but invisible: it names the heading
-   and gives the box its size; the mask's viewBox is that box in 1/1000 em. */
+   and gives the box its size. The mask's viewBox is Impact's own word box
+   in 1/1000 em; the h1 is taller (line-height), so the word is stretched. */
 @property --px { syntax: '<number>'; inherits: true; initial-value: 0; }
 @property --py { syntax: '<number>'; inherits: true; initial-value: 0; }
 
 .glass-title-wrap {
   width: 100%;
   text-align: center;
-  margin-bottom: clamp(8px, 1.6vw, 28px);
   /* The type is sized against this block, not the window. */
   container-type: inline-size;
 }
@@ -525,15 +525,21 @@
   /* Hugs the word. The side padding leaves room for the slant of the end E. */
   display: inline-block;
   padding: 0 0.2em;
-  margin: 0.06em 0 0;
+  /* The drive cards come up over the feet of the letters, so the word reads
+     as a backdrop seen through their frosted glass. */
+  margin: 0.04em 0 -0.17em;
   font-family: Impact, 'Arial Narrow', sans-serif;
   font-weight: 400;
   font-style: italic;
-  font-size: clamp(44px, 14.5cqi, 300px);
-  line-height: 0.95;
+  /* Fills the row; capped by the window height so a short window keeps the
+     drives on screen. */
+  font-size: clamp(44px, min(15.8cqi, 26vh), 340px);
+  /* Taller than the type: the mask stretches the word to fill this box, so
+     the letters stand about a quarter taller and narrower than Impact. */
+  line-height: 1.18;
   white-space: nowrap;
-  /* Where masks are missing this is what shows: a solid pale-blue word. */
-  color: #cfe6f7;
+  /* Where masks are missing this is what shows: a solid dark-red word. */
+  color: #7a1418;
   transition: --px 700ms cubic-bezier(0.22, 1, 0.36, 1), --py 700ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -562,11 +568,12 @@
     inset: 0 -3%;
     will-change: transform;
   }
-  /* Deep navy through icy white, a little violet pooling bottom right. */
+  /* Oxblood through the app's red, the accent pooling bottom right. Kept dark:
+     the word is a backdrop to the drives, not a sign. */
   .glass-field {
     background:
-      radial-gradient(42% 110% at 94% 105%, rgba(92, 70, 210, 0.85), rgba(92, 70, 210, 0) 72%),
-      linear-gradient(100deg, #163a74 4%, #2f6fb4 17%, #79b9e6 32%, #c4e9f9 47%, #86c4ea 61%, #2f63ad 79%, #1a2668 96%);
+      radial-gradient(40% 110% at 94% 108%, rgba(225, 29, 46, 0.45), rgba(225, 29, 46, 0) 72%),
+      linear-gradient(100deg, #2a0507 3%, #4f0b0f 17%, #7c151a 33%, #9e2328 47%, #741318 61%, #4a090d 79%, #260406 97%);
   }
   .glass-material > .glass-field {
     inset: 0 -6%;
@@ -578,11 +585,11 @@
   .glass-flutes {
     background: repeating-linear-gradient(
       90deg,
-      rgba(8, 22, 58, 0.45) 0,
-      rgba(160, 210, 240, 0.06) 0.05em,
-      rgba(245, 252, 255, 0.3) 0.105em,
-      rgba(120, 175, 225, 0.04) 0.14em,
-      rgba(8, 22, 58, 0.36) 0.17em
+      rgba(12, 0, 2, 0.5) 0,
+      rgba(255, 140, 140, 0.04) 0.05em,
+      rgba(255, 196, 190, 0.2) 0.105em,
+      rgba(255, 120, 120, 0.03) 0.14em,
+      rgba(12, 0, 2, 0.4) 0.17em
     );
     transform: translate3d(calc(var(--px) * -0.06em), 0, 0);
     animation: glass-drift-flutes 24s steps(120) infinite alternate;
@@ -591,11 +598,11 @@
   .glass-material > .glass-band {
     inset: 28% 0 auto;
     height: 44%;
-    background: linear-gradient(180deg, rgba(240, 250, 255, 0), rgba(240, 250, 255, 0.3) 50%, rgba(240, 250, 255, 0));
+    background: linear-gradient(180deg, rgba(255, 205, 200, 0), rgba(255, 205, 200, 0.16) 50%, rgba(255, 205, 200, 0));
     transform: translate3d(0, calc(var(--py) * 18%), 0);
     animation: glass-drift-band 24s steps(120) infinite alternate;
   }
-  /* The specular: a soft hot core and a wide cool falloff, centred on the pointer. */
+  /* The specular: a soft hot core and a wide red falloff, centred on the pointer. */
   .glass-material > .glass-spec {
     inset: auto;
     left: 0;
@@ -605,10 +612,10 @@
     margin: -0.95em 0 0 -1.3em;
     background: radial-gradient(
       closest-side,
-      rgba(255, 255, 255, 0.95),
-      rgba(255, 255, 255, 0.35) 25%,
-      rgba(206, 234, 255, 0.18) 55%,
-      rgba(206, 234, 255, 0)
+      rgba(255, 232, 228, 0.85),
+      rgba(255, 150, 145, 0.32) 25%,
+      rgba(225, 29, 46, 0.18) 55%,
+      rgba(225, 29, 46, 0)
     );
     transform: translate3d(var(--sx), var(--sy), 0);
     opacity: var(--glow);
