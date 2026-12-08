@@ -178,7 +178,9 @@ const api = {
   /** Stop a copy or move after the file in hand. Files not reached stay where they are. */
   fsCancelTransfer: (): Promise<boolean> => ipcRenderer.invoke('fs-cancel-transfer'),
   /** Hold a copy or move after the file in hand (true), or carry on (false). */
-  fsPauseTransfer: (paused: boolean): Promise<boolean> => ipcRenderer.invoke('fs-pause-transfer', paused),
+  fsPauseTransfer: (paused: boolean): Promise<boolean> =>
+    ipcRenderer.invoke('fs-pause-transfer', paused),
+  fsTransferNotice: (): Promise<string | null> => ipcRenderer.invoke('fs-transfer-notice'),
   onFsIoProgress: (cb: (d: import('../main/transferProgress').TransferEvent) => void) => {
     const listener = (_e: unknown, d: any) => cb(d)
     ipcRenderer.on('fs-io-progress', listener)

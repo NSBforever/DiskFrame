@@ -253,9 +253,19 @@ declare global {
         callback: (data: { inputPath: string; secs: number; totalSecs?: number }) => void
       ) => () => void
       onTranscodeError: (callback: (data: { inputPath: string }) => void) => () => void
-      fsCopyPaste: (filePaths: string[], destDrive: string, destDir?: string) => Promise<import('../main/transferProgress').TransferResult>
-      fsCutPaste: (filePaths: string[], destDrive: string, destDir?: string) => Promise<import('../main/transferProgress').TransferResult>
-      onFsIoProgress: (callback: (data: import('../main/transferProgress').TransferEvent) => void) => () => void
+      fsCopyPaste: (
+        filePaths: string[],
+        destDrive: string,
+        destDir?: string
+      ) => Promise<import('../main/transferProgress').TransferResult>
+      fsCutPaste: (
+        filePaths: string[],
+        destDrive: string,
+        destDir?: string
+      ) => Promise<import('../main/transferProgress').TransferResult>
+      onFsIoProgress: (
+        callback: (data: import('../main/transferProgress').TransferEvent) => void
+      ) => () => void
       getVideoPlayInfo: (
         filePath: string,
         startSecs?: number
@@ -286,6 +296,7 @@ declare global {
       openReleaseNotes: () => Promise<void>
       fsCancelTransfer: () => Promise<boolean>
       fsPauseTransfer: (paused: boolean) => Promise<boolean>
+      fsTransferNotice: () => Promise<string | null>
       getAiSearchButton: () => Promise<boolean>
       setAiSearchButton: (enabled: boolean) => Promise<void>
       setOverlayMeta: (meta: { name?: string; isFav?: boolean; toast?: string; show?: boolean; hasPrev?: boolean; hasNext?: boolean; fullscreen?: boolean; info?: boolean }) => void

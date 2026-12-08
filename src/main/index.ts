@@ -109,8 +109,24 @@ import {
 import type { LibraryQuery } from './libraryQuery'
 import { getMapClusters, getCatalogueVersion } from './scanner'
 
-import { initStreamServer, probeMedia, killActiveStream, closeStreamServer, authorizeStreamPath } from './streamServer'
-import { initMpv, revealMpv, holdMpv, sendMpvCommand, updateMpvBounds, closeMpv, refreshMpvBounds, setOverlayInteractive, sendToOverlay } from './mpvManager'
+import {
+  initStreamServer,
+  probeMedia,
+  killActiveStream,
+  closeStreamServer,
+  authorizeStreamPath
+} from './streamServer'
+import {
+  initMpv,
+  revealMpv,
+  holdMpv,
+  sendMpvCommand,
+  updateMpvBounds,
+  closeMpv,
+  refreshMpvBounds,
+  setOverlayInteractive,
+  sendToOverlay
+} from './mpvManager'
 import { WatcherManager } from './watcher'
 import { SyncService, catalogueRoot } from './syncService'
 import {
@@ -1401,7 +1417,11 @@ app.whenReady().then(() => {
       if (liveVolumeId && indexed > 0 && subsystemEnabled(safeMode, 'exif')) {
         setTimeout(() => {
           if (isQuitting || currentOpenDrive !== drive) return
-          enrichExifBackfill(() => isQuitting || currentOpenDrive !== drive, whenViewportIdle, liveVolumeId)
+          enrichExifBackfill(
+            () => isQuitting || currentOpenDrive !== drive,
+            whenViewportIdle,
+            liveVolumeId
+          )
             .then((corrected) => corrected > 0 && sendFilesUpdated(drive, 'background'))
             .catch((err) => console.error('[exif backfill]', err))
         }, 5000)
@@ -2635,12 +2655,37 @@ app.whenReady().then(() => {
     if (!transferPauseRequested) resumeTransfer?.()
     return true
   })
+  // A reloaded window has lost the dialog and its Resume button, so a paused
+  // transfer would wait forever (and keep eject and updates refused). Stop it
+  // at the same between-files point Cancel uses, and tell the new page once.
+  let transferNotice: string | null = null
+  mainWindow?.webContents.on('did-start-loading', () => {
+    if (!transferPauseRequested || !resumeTransfer) return
+    transferCancelRequested = true
+    resumeTransfer()
+    transferNotice =
+      'A paused transfer was stopped when the window reloaded. Files already transferred are complete.'
+  })
+  ipcMain.handle('fs-transfer-notice', () => {
+    const n = transferNotice
+    transferNotice = null
+    return n
+  })
 
   async function transferFiles(
     payload: unknown,
     mode: 'copy' | 'move'
-  ): Promise<{ success: string[]; failed: { path: string; error: string }[]; cancelled: number; renamed: number }> {
-    const { filePaths, destDrive, destDir } = (payload ?? {}) as { filePaths?: unknown; destDrive?: unknown; destDir?: unknown }
+  ): Promise<{
+    success: string[]
+    failed: { path: string; error: string }[]
+    cancelled: number
+    renamed: number
+  }> {
+    const { filePaths, destDrive, destDir } = (payload ?? {}) as {
+      filePaths?: unknown
+      destDrive?: unknown
+      destDir?: unknown
+    }
     const sources = safePathList(filePaths)
     const drive = normalizeDrive(destDrive)
     if (!drive || sources.length === 0) return { success: [], failed: [], cancelled: 0, renamed: 0 }
@@ -2653,15 +2698,27 @@ app.whenReady().then(() => {
       const dir = String(destDir)
       const isDir = isSafeLocalPath(dir) && (await fs.promises.stat(dir).then((s) => s.isDirectory(), () => false))
       if (!isDir || normalizeDrive(dir.slice(0, 2)) !== drive) {
-        const error = isDir ? 'Destination folder is not on that drive' : 'Destination folder does not exist or cannot be opened'
-        return { success: [], failed: sources.map((p) => ({ path: p, error })), cancelled: 0, renamed: 0 }
+        const error = isDir
+          ? 'Destination folder is not on that drive'
+          : 'Destination folder does not exist or cannot be opened'
+        return {
+          success: [],
+          failed: sources.map((p) => ({ path: p, error })),
+          cancelled: 0,
+          renamed: 0
+        }
       }
       destRoot = dir
     }
     // Checked here, with no await before the count goes up, so an eject that
     // found no transfer running cannot have one start under it.
     if (isEjectBlocked(drive) || sources.some((p) => isEjectBlocked(p))) {
-      return { success: [], failed: sources.map((p) => ({ path: p, error: 'The drive is being ejected' })), cancelled: 0, renamed: 0 }
+      return {
+        success: [],
+        failed: sources.map((p) => ({ path: p, error: 'The drive is being ejected' })),
+        cancelled: 0,
+        renamed: 0
+      }
     }
     const success: string[] = []
     const failed: { path: string; error: string }[] = []
@@ -2710,8 +2767,7 @@ app.whenReady().then(() => {
           const t0 = Date.now()
           const resumed = new Promise<void>((resolve) => (resumeTransfer = resolve))
           progress(completed > 0 ? basename(sources[completed - 1]) : '', false, true)
-          // ponytail: a renderer reload while paused leaves no Resume button;
-          // the transfer then waits until the app quits (files stay whole).
+          // A window reload while paused cancels here (did-start-loading above).
           await resumed
           resumeTransfer = null
           pausedMs += Date.now() - t0

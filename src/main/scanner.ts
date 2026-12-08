@@ -110,7 +110,13 @@ function parseISO6709(locStr: string): { lat: number; lng: number } | null {
 async function getMovMetadata(
   filePath: string,
   mtimeMs: number | null
-): Promise<{ date: Date | null; offsetMin: number | null; lat: number | null; lng: number | null; rotation: number } | null> {
+): Promise<{
+  date: Date | null
+  offsetMin: number | null
+  lat: number | null
+  lng: number | null
+  rotation: number
+} | null> {
   return new Promise((resolve) => {
     const ffprobeProc = cp.spawn(ffprobeExe, [
       '-v',
@@ -1950,7 +1956,9 @@ const REDATE_SQL = `(exif_checked IN (1, 2, 3) AND date_source = 'quicktime' AND
 const redateStmt = db.prepare(
   `UPDATE files SET date=?, year=?, month=?, date_source=?, date_offset_min=? WHERE path=? AND volume_id IS ? AND date_source='quicktime'`
 )
-const markRedatedStmt = db.prepare('UPDATE files SET exif_checked = 4 WHERE path = ? AND volume_id IS ?')
+const markRedatedStmt = db.prepare(
+  'UPDATE files SET exif_checked = 4 WHERE path = ? AND volume_id IS ?'
+)
 
 /** Extensions read with exifr; their positions needed the hemisphere fix. */
 const VIDEO_EXIF_EXTS = new Set(videoExts)
@@ -2049,9 +2057,19 @@ export async function enrichExifBackfill(
             if (redate) {
               // No capture time survives the checks: the filesystem's own
               // earliest date, as for a video that never had one.
-              const fsDate = isUsableCaptureDate(date) ? null : fsEarliest(st.mtimeMs, st.birthtimeMs)
+              const fsDate = isUsableCaptureDate(date)
+                ? null
+                : fsEarliest(st.mtimeMs, st.birthtimeMs)
               const d = fsDate ? new Date(fsDate.ms) : (date as Date)
-              redateStmt.run(d.toISOString(), d.getFullYear().toString(), d.toLocaleString('default', { month: 'long' }), fsDate?.source ?? 'quicktime', fsDate ? null : offsetMin, fullPath, rowVolumeId)
+              redateStmt.run(
+                d.toISOString(),
+                d.getFullYear().toString(),
+                d.toLocaleString('default', { month: 'long' }),
+                fsDate?.source ?? 'quicktime',
+                fsDate ? null : offsetMin,
+                fullPath,
+                rowVolumeId
+              )
               markRedatedStmt.run(fullPath, rowVolumeId)
               corrected++
               checked++

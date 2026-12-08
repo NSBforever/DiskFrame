@@ -2036,6 +2036,11 @@ export default function App(): React.JSX.Element {
     window.api.getFavourites(drive)
   }, [])
 
+  // A transfer stopped because this page reloaded mid-pause says so once.
+  useEffect(() => {
+    void window.api.fsTransferNotice?.().then((n) => n && setToastMsg(n))
+  }, [])
+
   // Auto-clear toast alert messages after 3s
   useEffect(() => {
     if (toastMsg) {

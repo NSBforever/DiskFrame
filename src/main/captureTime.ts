@@ -86,7 +86,8 @@ export function videoCaptureTime(
   if (apple) {
     const offsetMin = apple[2] === 'Z' ? null : parseExifOffset(apple[2])
     const date = new Date(Date.parse(apple[1] + 'Z') - (offsetMin ?? 0) * 60_000)
-    if (!isNaN(date.getTime()) && (apple[2] === 'Z' || offsetMin !== null)) return { date, offsetMin }
+    if (!isNaN(date.getTime()) && (apple[2] === 'Z' || offsetMin !== null))
+      return { date, offsetMin }
   }
   const raw = formatTags?.creation_time || streamTags?.creation_time
   if (!raw) return null

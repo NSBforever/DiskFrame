@@ -35,7 +35,15 @@ const res = (ok: number, failed: number, cancelled = 0): TransferResult => ({
   renamed: 0
 })
 const phase = (o: Partial<Parameters<typeof transferPhase>[0]>): string =>
-  transferPhase({ total: 10, event: null, result: null, error: false, stopping: false, pausing: false, ...o })
+  transferPhase({
+    total: 10,
+    event: null,
+    result: null,
+    error: false,
+    stopping: false,
+    pausing: false,
+    ...o
+  })
 
 test('phase follows the events and the result, never ahead of them', () => {
   assert.equal(phase({}), 'preparing')
