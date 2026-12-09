@@ -1156,3 +1156,54 @@ input.settings-slider:focus-visible {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* The window's corner controls: close, minimise, full screen. The dots keep
+   their colours; the glyphs appear only while the pointer is over the group. */
+.df-window-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+.df-window-controls.is-floating {
+  position: fixed;
+  top: 14px;
+  right: 18px;
+  z-index: 50;
+}
+.df-wc {
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  padding: 0;
+  border-radius: 50%;
+  border: 0.5px solid rgba(0, 0, 0, 0.25);
+  color: rgba(0, 0, 0, 0.6);
+  cursor: pointer;
+}
+.df-wc svg {
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+.df-window-controls:hover .df-wc svg,
+.df-wc:focus-visible svg {
+  opacity: 1;
+}
+.df-wc:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.6);
+  outline-offset: 2px;
+}
+.df-wc:active {
+  filter: brightness(0.8);
+}
+.df-wc-close { background: #ff5f57; }
+.df-wc-min { background: #febc2e; }
+.df-wc-full { background: #28c840; }
+@media (prefers-reduced-motion: reduce) {
+  .df-wc svg { transition: none; }
+}

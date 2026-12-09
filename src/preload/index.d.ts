@@ -303,6 +303,8 @@ declare global {
       ) => () => void
       getWindowFullscreen: () => Promise<boolean>
       setWindowFullscreen: (on: boolean) => Promise<boolean>
+      minimizeWindow: () => Promise<void>
+      closeWindow: () => Promise<void>
       setViewerFullscreen: (on: boolean | null) => Promise<boolean>
       onWindowFullscreenChanged: (cb: (on: boolean) => void) => () => void
       getStartFullscreen: () => Promise<boolean>

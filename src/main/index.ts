@@ -1870,6 +1870,13 @@ app.whenReady().then(() => {
     setAppFullscreen(on === true)
     return appFullscreen
   })
+  // The corner controls. Close takes the same path as the frame's own X.
+  ipcMain.handle('window-minimize', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.minimize()
+  })
+  ipcMain.handle('window-close', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close()
+  })
   ipcMain.handle('get-start-fullscreen', () => getStartFullscreenPref())
   ipcMain.handle('set-start-fullscreen', (_event, on: unknown) => {
     setStartFullscreenPref(on === true)
