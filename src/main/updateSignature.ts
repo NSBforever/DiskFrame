@@ -24,7 +24,12 @@ import { closeSync, createReadStream, openSync, readSync } from 'node:fs'
  * check nothing; from it on, every update must carry a valid signature.
  * See docs/RELEASING.md "Update signing".
  */
-export const UPDATE_PUBLIC_KEYS: readonly string[] = []
+export const UPDATE_PUBLIC_KEYS: readonly string[] = [
+  // signing key (private half: DF_UPDATE_SIGNING_KEY in the `release` environment)
+  'MCowBQYDK2VwAyEAMULcy66Jet++tM3yBFcH2Tsq1IXAB1g9MEiCwpp0YLw=',
+  // recovery key (private half: offline only)
+  'MCowBQYDK2VwAyEAiHNuA2KQiA5dZtwnOZ5WDHuuVaybS0GaqMa2FKcxTEw=',
+]
 
 /** The field in latest.yml that carries the signature. */
 export const SIGNATURE_FIELD = 'diskframeSignature'
