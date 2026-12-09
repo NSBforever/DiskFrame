@@ -9,10 +9,11 @@ import {
   Maximize2,
   Minimize2,
   SkipBack,
-  SkipForward
+  SkipForward,
+  Music
 } from 'lucide-react'
 import { mediaUrl, withQuery } from '../../../../main/mediaUrl'
-import { videoExts } from '../../../../main/validation'
+import { audioExts, videoExts } from '../../../../main/validation'
 
 interface ScannedFile {
   path: string
@@ -179,6 +180,24 @@ export const ImageLoader: React.FC<ImageLoaderProps> = ({
   const isPhoto = photoExts.includes(file.ext.toLowerCase())
   const isVideo = videoExts.includes(file.ext.toLowerCase())
   const isPdf = file.ext.toLowerCase() === '.pdf'
+  const isAudio = audioExts.includes(file.ext.toLowerCase())
+  const [audioTags, setAudioTags] =
+    useState<Awaited<ReturnType<typeof window.api.getAudioTags>>>(null)
+  // Chromium plays MP3, M4A/AAC, FLAC, WAV, OGG and Opus; not WMA.
+  const [audioFailed, setAudioFailed] = useState(false)
+  useEffect(() => {
+    setAudioTags(null)
+    setAudioFailed(false)
+    if (!isAudio) return
+    let live = true
+    window.api
+      .getAudioTags?.(file.path, file.volume_id)
+      .then((t) => live && setAudioTags(t))
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [file.path, file.volume_id, isAudio])
 
   const videoRef = useRef<HTMLVideoElement>(null)
   const videoContainerRef = useRef<HTMLDivElement>(null)
@@ -1723,7 +1742,92 @@ export const ImageLoader: React.FC<ImageLoaderProps> = ({
         </div>
       )}
 
-      {!isPhoto && !isVideo && !isPdf && (
+      {isAudio && (
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: '14px',
+            padding: '40px',
+            maxWidth: '90%'
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {file.thumb && !file.thumb.startsWith('!') && file.thumb !== 'NO_FILE' ? (
+            <img
+              src={toUrl(file.thumb)}
+              alt=""
+              style={{
+                width: 'min(320px, 50vh)',
+                aspectRatio: '1',
+                objectFit: 'cover',
+                borderRadius: '10px',
+                boxShadow: '0 12px 40px rgba(0,0,0,0.5)'
+              }}
+            />
+          ) : (
+            <div
+              style={{
+                width: 'min(320px, 50vh)',
+                aspectRatio: '1',
+                borderRadius: '10px',
+                background: '#14121b',
+                color: '#a78bfa',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center'
+              }}
+            >
+              <Music size={96} />
+            </div>
+          )}
+          <div
+            style={{
+              fontSize: '18px',
+              fontWeight: 600,
+              color: 'var(--app-fg, #f2f2f5)',
+              textAlign: 'center',
+              overflowWrap: 'anywhere'
+            }}
+          >
+            {audioTags?.title ?? file.name}
+          </div>
+          {audioTags && (audioTags.artist || audioTags.album || audioTags.year) && (
+            <div
+              style={{ fontSize: '13px', color: 'var(--app-fg-dim, #8a8a8f)', textAlign: 'center' }}
+            >
+              {[audioTags.artist, audioTags.album, audioTags.year].filter(Boolean).join(' \u00b7 ')}
+            </div>
+          )}
+          {audioFailed ? (
+            <div
+              role="alert"
+              style={{
+                fontSize: '13px',
+                color: 'var(--app-fg-dim, #8a8a8f)',
+                textAlign: 'center',
+                maxWidth: '420px'
+              }}
+            >
+              DiskFrame cannot play this {file.ext.replace('.', '').toUpperCase()} file. Use Show in
+              Folder to open it in another app.
+            </div>
+          ) : (
+            <audio
+              key={file.path}
+              controls
+              autoPlay
+              src={mediaSrc}
+              aria-label={`Play ${file.name}`}
+              onError={() => setAudioFailed(true)}
+              style={{ width: 'min(480px, 80vw)' }}
+            />
+          )}
+        </div>
+      )}
+
+      {!isPhoto && !isVideo && !isPdf && !isAudio && (
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '16px', padding: '40px' }}>
           <div style={{ fontSize: '72px' }}>📄</div>
           <div style={{ fontSize: '14px', color: 'var(--app-fg-dim, #8a8a8f)' }}>{file.name}</div>

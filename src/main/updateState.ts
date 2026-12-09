@@ -57,7 +57,7 @@ export function isUpdateMode(v: unknown): v is UpdateMode {
   return v === 'auto' || v === 'notify' || v === 'off'
 }
 
-const REPO_URL = 'https://github.com/NSBforever/DiskFrame'
+const REPO_URL = 'https://github.com/NSBforever/DiskFrame-releases'
 
 /** Longest release-notes text kept for the notice; the full notes are a click away. */
 export const NOTES_MAX = 2000

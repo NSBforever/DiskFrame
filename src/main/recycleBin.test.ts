@@ -3,7 +3,13 @@ import assert from 'node:assert/strict'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { parseDriveTypes, recycleRefusal, recycle } from './recycleBin.ts'
+import {
+  parseDriveTypes,
+  recycleRefusal,
+  recycle,
+  removeFile,
+  parseDeleteMode
+} from './recycleBin.ts'
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'df-recycle-'))
 after(() => fs.rmSync(dir, { recursive: true, force: true }))
@@ -65,4 +71,40 @@ test('a fixed drive goes to trash once; a missing file is a no-op', async () => 
   await recycle(p, types, async (q) => { sent.push(q) })
   await recycle(path.join(dir, 'gone.jpg'), types, async (q) => { sent.push(q) })
   assert.deepEqual(sent, [p])
+})
+
+test('the delete setting reads only an exact "permanent"; anything else keeps the Recycle Bin', () => {
+  assert.equal(parseDeleteMode('permanent'), 'permanent')
+  for (const v of ['recycle', 'Permanent', '', null, undefined, 1, 'delete'])
+    assert.equal(parseDeleteMode(v), 'recycle')
+})
+
+test('permanent mode removes the file without the Recycle Bin, also on a drive that has none', async () => {
+  const { p, letter } = file('forever.jpg')
+  let called = false
+  await removeFile(p, 'permanent', new Map([[letter, 'Removable']]), async () => {
+    called = true
+  })
+  assert.equal(called, false)
+  assert.equal(fs.existsSync(p), false)
+  // Already gone: a no-op, not an error.
+  await removeFile(p, 'permanent', null, async () => {
+    called = true
+  })
+})
+
+test('permanent mode never removes a folder', async () => {
+  const folder = path.join(dir, 'a-folder.jpg')
+  fs.mkdirSync(folder)
+  await assert.rejects(removeFile(folder, 'permanent', null, async () => {}))
+  assert.ok(fs.existsSync(folder))
+})
+
+test('recycle mode keeps every Recycle Bin refusal', async () => {
+  const { p, letter } = file('kept.jpg')
+  await assert.rejects(
+    removeFile(p, 'recycle', new Map([[letter, 'Removable']]), async () => {}),
+    /not sent to the Recycle Bin/
+  )
+  assert.ok(fs.existsSync(p))
 })

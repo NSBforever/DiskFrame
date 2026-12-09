@@ -12,7 +12,7 @@
 
 <p align="center">
   <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-f2f2f0?style=flat-square&logo=windows11&logoColor=white&labelColor=0a0a0c">
-  <a href="https://github.com/NSBforever/DiskFrame/releases/latest"><img alt="v1.5.0 released" src="https://img.shields.io/badge/v1.5.0-released-e11d2e?style=flat-square&labelColor=0a0a0c"></a>
+  <a href="https://github.com/NSBforever/DiskFrame-releases/releases/latest"><img alt="v1.6.0 released" src="https://img.shields.io/badge/v1.6.0-released-e11d2e?style=flat-square&labelColor=0a0a0c"></a>
   <img alt="Electron 39" src="https://img.shields.io/badge/Electron-39-f2f2f0?style=flat-square&logo=electron&logoColor=9feaf9&labelColor=0a0a0c">
   <img alt="React 19" src="https://img.shields.io/badge/React-19-f2f2f0?style=flat-square&logo=react&logoColor=61dafb&labelColor=0a0a0c">
   <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5.9-f2f2f0?style=flat-square&logo=typescript&logoColor=3178c6&labelColor=0a0a0c">
@@ -35,7 +35,7 @@
 
 ## Download
 
-**[Download DiskFrame 1.5.0 for Windows](https://github.com/NSBforever/DiskFrame/releases/latest/download/diskframe-1.5.0-setup.exe)** (installer, 270 MB). A portable build that runs without installing is on the [release page](https://github.com/NSBforever/DiskFrame/releases/latest).
+**[Download DiskFrame 1.6.0 for Windows](https://github.com/NSBforever/DiskFrame-releases/releases/latest/download/diskframe-1.6.0-setup.exe)** (installer, 290 MB). A portable build that runs without installing is on the [release page](https://github.com/NSBforever/DiskFrame-releases/releases/latest).
 
 The installer is not code-signed yet, so Windows SmartScreen may say "Windows protected your PC". Choose **More info**, then **Run anyway**. Your catalogue and thumbnails live in `%APPDATA%\diskframe`; upgrading or uninstalling leaves them in place.
 
@@ -43,7 +43,7 @@ The installer is not code-signed yet, so Windows SmartScreen may say "Windows pr
 
 ### macOS and Linux
 
-Not yet. DiskFrame 1.0 is Windows-only, and not just because of the installer: it finds drives through Windows volume IDs, works in drive letters, plays video by embedding mpv in a Windows window, and moves deleted files to the Windows Recycle Bin. A Mac version means porting those four parts. If you'd use one, [tell me in an issue](https://github.com/NSBforever/DiskFrame/issues/new?title=macOS%20version&body=I%27d%20use%20DiskFrame%20on%20a%20Mac%20for%3A%20) (or 👍 an existing one). That's how I'll know it's worth building.
+Not yet. DiskFrame 1.0 is Windows-only, and not just because of the installer: it finds drives through Windows volume IDs, works in drive letters, plays video by embedding mpv in a Windows window, and moves deleted files to the Windows Recycle Bin. A Mac version means porting those four parts. If you'd use one, [tell me in an issue](https://github.com/NSBforever/DiskFrame-releases/issues/new?title=macOS%20version&body=I%27d%20use%20DiskFrame%20on%20a%20Mac%20for%3A%20) (or 👍 an existing one). That's how I'll know it's worth building.
 
 ## What it does
 
@@ -89,7 +89,7 @@ How it got there:
 
 ## Status
 
-**v1.5.0 is out.** What changed and what is still known to be limited: [1.5.0 notes](docs/RELEASE_NOTES_1.5.0.md), [1.4.1 notes](docs/RELEASE_NOTES_1.4.1.md), [1.4.0 notes](docs/RELEASE_NOTES_1.4.0.md), [1.3.0 notes](docs/RELEASE_NOTES_1.3.0.md), [1.1.0 notes](docs/RELEASE_NOTES_1.1.0.md), [1.0.1 notes](docs/RELEASE_NOTES_1.0.1.md), [1.0.0 notes](docs/RELEASE_NOTES_1.0.0.md) and the [engineering audit](docs/V1_AUDIT.md). Ideas and bug reports are welcome: [open an issue](https://github.com/NSBforever/DiskFrame/issues).
+**v1.6.0 is out.** What changed and what is still known to be limited: [1.6.0 notes](docs/RELEASE_NOTES_1.6.0.md), [1.5.0 notes](docs/RELEASE_NOTES_1.5.0.md), [1.4.1 notes](docs/RELEASE_NOTES_1.4.1.md), [1.4.0 notes](docs/RELEASE_NOTES_1.4.0.md), [1.3.0 notes](docs/RELEASE_NOTES_1.3.0.md), [1.1.0 notes](docs/RELEASE_NOTES_1.1.0.md), [1.0.1 notes](docs/RELEASE_NOTES_1.0.1.md), [1.0.0 notes](docs/RELEASE_NOTES_1.0.0.md) and the [engineering audit](docs/V1_AUDIT.md). Ideas and bug reports are welcome: [open an issue](https://github.com/NSBforever/DiskFrame-releases/issues).
 
 Third-party licences, including mpv (GPLv2+), are listed in [NOTICE](NOTICE).
 
@@ -107,6 +107,8 @@ npm install
 npm run dev        # run in development
 npm run build:win  # Windows installer (needs resources\bin\win\mpv.exe, see below)
 ```
+
+better-sqlite3 ships a prebuilt Node-API binary, but `npm ci` still tries to compile it and fails without Visual Studio Build Tools. Without them, install with `npm ci --ignore-scripts`, then `node node_modules/ffmpeg-static/install.js` and `node node_modules/esbuild/install.js`. Electron downloads itself on first run.
 
 mpv.exe is about 117 MB and not in git; 1.0 ships mpv v0.41.0 from [mpv.io](https://mpv.io/installation/). `scripts/verify-pack.cjs` fails the build if mpv, ffmpeg, ffprobe, better-sqlite3 or sharp is missing from the package. Checks: `npm test`, `npm run typecheck`. Every push runs them in GitHub Actions (`.github/workflows/ci.yml`); pushing a version tag builds a draft release (`release.yml`). How a release is cut, and what it must contain for installed copies to update, is in [docs/RELEASING.md](docs/RELEASING.md).
 

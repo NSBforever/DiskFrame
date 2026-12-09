@@ -1,5 +1,4 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import { electronAPI } from '@electron-toolkit/preload'
 import type { UpdateMode, UpdateState } from '../main/updateState'
 import type { DropImportResult } from '../main/dropImport'
 
@@ -20,6 +19,29 @@ const api = {
   /** Explicit reconciliation, separate from opening. */
   reconcileDrive: (p: string) => ipcRenderer.send('reconcile-drive', p),
   cancelScan: (p: string): Promise<{ cancelled: boolean }> => ipcRenderer.invoke('cancel-scan', p),
+  /** Which device a safe eject of this letter would stop. Changes nothing. */
+  ejectPlan: (letter: string) => ipcRenderer.invoke('eject-plan', letter),
+  /** Safely ejects the device the last ejectPlan for this letter resolved. */
+  ejectDrive: (letter: string) => ipcRenderer.invoke('eject-drive', letter),
+  /** An eject of these letters is starting: anything showing their files must let go. */
+  onDriveEjecting: (cb: (d: { letters: string[] }) => void) => {
+    const listener = (_e: unknown, d: { letters: string[] }): void => cb(d)
+    ipcRenderer.on('drive-ejecting', listener)
+    return () => {
+      ipcRenderer.removeListener('drive-ejecting', listener)
+    }
+  },
+  /** A full rescan of the drive, as opposed to the reconciliation above. */
+  rescanDrive: (p: string) => ipcRenderer.send('rescan-drive', p),
+  revealFile: (p: string) => ipcRenderer.send('reveal-file', p),
+  // Trash. Each is a named call: the page gets no generic way to reach any IPC
+  // channel (the old window.electron.ipcRenderer bridge), only these.
+  getTrashedFiles: (drive: string) => ipcRenderer.invoke('get-trashed-files', drive),
+  getTrashCount: (drive: string): Promise<number> => ipcRenderer.invoke('get-trash-count', drive),
+  trashFiles: (refs: unknown[]) => ipcRenderer.invoke('delete-files', refs),
+  restoreFiles: (refs: unknown[]) => ipcRenderer.invoke('restore-files', refs),
+  deleteFilesPermanently: (refs: unknown[]) => ipcRenderer.invoke('delete-files-permanently', refs),
+  emptyTrash: (drive: string) => ipcRenderer.invoke('empty-trash', drive),
   onDriveOpened: (
     cb: (d: { drive: string; indexed: number; needsInitialScan: boolean; identityUnresolved: boolean }) => void
   ) => {
@@ -31,7 +53,7 @@ const api = {
   },
   getFiles: (p: string) => ipcRenderer.send('get-files', p),
   /** Group counts + total for a query. Small: one row per group, no file rows. */
-  librarySummary: (query: unknown) => ipcRenderer.invoke('library-summary', query),
+  librarySummary: (query: unknown, anchor?: unknown) => ipcRenderer.invoke('library-summary', query, anchor),
   listUnresolvedRoots: (drive: string) => ipcRenderer.invoke('list-unresolved-roots', drive),
   locateFolder: (root: string) => ipcRenderer.invoke('locate-folder', { root }),
   applyFolderMapping: (root: string, target: string) =>
@@ -165,7 +187,11 @@ const api = {
     ipcRenderer.invoke('fs-cut-paste', { filePaths, destDrive, destDir }),
   /** Stop a copy or move after the file in hand. Files not reached stay where they are. */
   fsCancelTransfer: (): Promise<boolean> => ipcRenderer.invoke('fs-cancel-transfer'),
-  onFsIoProgress: (cb:(d: { completed: number; total: number; currentFile: string }) => void) => {
+  /** Hold a copy or move after the file in hand (true), or carry on (false). */
+  fsPauseTransfer: (paused: boolean): Promise<boolean> =>
+    ipcRenderer.invoke('fs-pause-transfer', paused),
+  fsTransferNotice: (): Promise<string | null> => ipcRenderer.invoke('fs-transfer-notice'),
+  onFsIoProgress: (cb: (d: import('../main/transferProgress').TransferEvent) => void) => {
     const listener = (_e: unknown, d: any) => cb(d)
     ipcRenderer.on('fs-io-progress', listener)
     return () => {
@@ -179,6 +205,9 @@ const api = {
   setTileSize: (size: number) => ipcRenderer.invoke('set-tile-size', size),
   getViewOrder: () => ipcRenderer.invoke('get-view-order'),
   setViewOrder: (order: 'default' | 'reverse') => ipcRenderer.invoke('set-view-order', order),
+  getDeleteMode: (): Promise<'recycle' | 'permanent'> => ipcRenderer.invoke('get-delete-mode'),
+  setDeleteMode: (mode: 'recycle' | 'permanent'): Promise<'recycle' | 'permanent'> =>
+    ipcRenderer.invoke('set-delete-mode', mode),
   getHoverPreviews: () => ipcRenderer.invoke('get-hover-previews'),
   setHoverPreviews: (enabled: boolean) => ipcRenderer.invoke('set-hover-previews', enabled),
   /** The app window's own full screen - not the viewer's. */
@@ -209,6 +238,12 @@ const api = {
   /** Restart into the downloaded version. Refused while a file transfer is running. */
   installUpdate: (): Promise<{ ok: boolean; reason?: 'busy' | 'not-ready' | 'unsupported' }> => ipcRenderer.invoke('update-install'),
   openReleaseNotes: (): Promise<void> => ipcRenderer.invoke('update-open-release'),
+  // 1.6.0: Update History, What's New, opt-in analytics
+  releaseHistory: () => ipcRenderer.invoke('release-history'),
+  whatsNew: () => ipcRenderer.invoke('whats-new'),
+  privacyGet: () => ipcRenderer.invoke('privacy-get'),
+  privacySet: (p: { analytics?: boolean; crashes?: boolean; resetId?: boolean }) => ipcRenderer.invoke('privacy-set', p),
+  trackFeature: (name: string) => ipcRenderer.send('track-feature', name),
   getAiSearchButton: () => ipcRenderer.invoke('get-ai-search-button'),
   setAiSearchButton: (enabled: boolean) => ipcRenderer.invoke('set-ai-search-button', enabled),
   // Two tiers: tiles on screen, then the band being scrolled towards. The band
@@ -221,6 +256,9 @@ const api = {
   driveAvailability: () => ipcRenderer.invoke('drive-availability'),
   /** Why one file would not paint - unavailable, unreadable, or decodable but
    *  broken. Reports only; never deletes a record or moves the file. */
+  /** Tags and length of a music file; null when it cannot be read. */
+  getAudioTags: (filePath: string, volumeId?: string | null) =>
+    ipcRenderer.invoke('get-audio-tags', filePath, volumeId),
   mediaStatus: (
     filePath: string,
     volumeId?: string | null
@@ -261,6 +299,7 @@ const api = {
     ipcRenderer.send('mpv-resize', bounds),
   closeMpv: () =>
     ipcRenderer.send('mpv-close'),
+  holdMpv: (hidden: boolean) => ipcRenderer.send('mpv-hold', hidden),
   onMpvPropertyChange: (cb: (d: { name: string; value: any }) => void) => {
     const listener = (_e: unknown, d: any) => cb(d)
     ipcRenderer.on('mpv-property-change', listener)
@@ -336,16 +375,6 @@ const api = {
   }
 }
 
-if (process.contextIsolated) {
-  try {
-    contextBridge.exposeInMainWorld('electron', electronAPI)
-    contextBridge.exposeInMainWorld('api', api)
-  } catch (error) {
-    console.error(error)
-  }
-} else {
-  // @ts-expect-error window globals mapped in dts
-  window.electron = electronAPI
-  // @ts-expect-error window globals mapped in dts
-  window.api = api
-}
+// Both windows run sandboxed with context isolation, so this is the only way
+// the page reaches the main process: the named calls above, nothing generic.
+contextBridge.exposeInMainWorld('api', api)

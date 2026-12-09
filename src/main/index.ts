@@ -1,4 +1,4 @@
-import { app, shell, BrowserWindow, ipcMain, protocol, crashReporter, Menu, dialog, powerMonitor, nativeImage } from 'electron'
+import { app, shell, BrowserWindow, ipcMain, protocol, crashReporter, Menu, dialog, powerMonitor, nativeImage, net } from 'electron'
 import { join, basename, extname } from 'path'
 import { spawn, execFile } from 'child_process'
 import * as fs from 'fs'
@@ -8,20 +8,25 @@ import { initUpdates } from './updater'
 import { initCalendar } from './calendarService'
 import { eventCards } from './calendarEvents'
 import { initEvents } from './eventsService'
+import { initReleaseHistory, initAnalytics } from './releaseAndPrivacy'
 import { isMatchingAllowed, setMatchingAllowed, consentList, type ConsentDb } from './calendarConsent'
 import { listCollections, collectionFiles, type ColDb } from './collections'
 import { runDiscovery } from './discovery'
 import { markOffline, parseScope, resolveScope } from './driveScope'
-import { ALL_DRIVES_KEY } from './libraryQuery'
+import { ALL_DRIVES_KEY, GROUP_BYS, SORT_KEYS } from './libraryQuery'
+import { normalizeAnchor } from './galleryAnchor'
 import { gpuSwitchFor, parseVideoControllers, readGpuSwitch, writeGpuSwitch, VIDEO_CONTROLLER_QUERY } from './gpuChoice'
 import { isUpdateMode } from './updateState'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
-import { listMountedVolumes, probeDrives, invalidateMountedVolumes } from './driveEnum'
+import { listMountedVolumes, probeDrives, invalidateMountedVolumes, isEjectBlocked, setEjectBlocked } from './driveEnum'
+import { runEjectHelper } from './driveEject'
+import { canOfferEject, refusalMessage, vetoMessage, type EjectHelperResult } from './ejectPolicy'
 import ffmpegPath from 'ffmpeg-static'
 import {
   spawnScanUtilityProcess,
   cancelScanUtilityProcess,
+  whenScanExited,
   toggleFavourite,
   getFavourites,
   getFileCount,
@@ -31,11 +36,6 @@ import {
   exhaustedThumbPaths,
   generateThumbForFile,
   updateThumb,
-  hideFile,
-  unhideFile,
-  getPin,
-  setPin,
-  verifyPin,
   getSkipConfirm,
   setSkipConfirm,
   getTileSizePref,
@@ -44,6 +44,8 @@ import {
   setViewOrderPref,
   getHoverPreviewsPref,
   setHoverPreviewsPref,
+  getDeleteModePref,
+  setDeleteModePref,
   getAiSearchButtonPref,
   setAiSearchButtonPref,
   getStartFullscreenPref,
@@ -97,6 +99,10 @@ import {
   getDriveScopePref,
   setDriveScopePref,
   getDiscoveryPrefs,
+  getLastSeenVersion,
+  setLastSeenVersion,
+  getPrivacyPrefs,
+  setPrivacyPrefs,
   setDiscoveryPrefs,
   getIndexedVolumes,
   catalogueDb,
@@ -105,8 +111,26 @@ import {
 import type { LibraryQuery } from './libraryQuery'
 import { getMapClusters, getCatalogueVersion } from './scanner'
 
-import { initStreamServer, probeMedia, killActiveStream, closeStreamServer, authorizeStreamPath } from './streamServer'
-import { initMpv, revealMpv, sendMpvCommand, updateMpvBounds, closeMpv, refreshMpvBounds, setOverlayInteractive, sendToOverlay } from './mpvManager'
+import {
+  initStreamServer,
+  probeMedia,
+  readAudioTags,
+  killActiveStream,
+  closeStreamServer,
+  authorizeStreamPath
+} from './streamServer'
+import {
+  initMpv,
+  revealMpv,
+  holdMpv,
+  sendMpvCommand,
+  updateMpvBounds,
+  closeMpv,
+  refreshMpvBounds,
+  setOverlayInteractive,
+  sendToOverlay
+} from './mpvManager'
+import { parseDeleteMode } from './recycleBin'
 import { WatcherManager } from './watcher'
 import { SyncService, catalogueRoot } from './syncService'
 import {
@@ -120,7 +144,9 @@ import {
   THUMB_FOLDER_MISSING,
   THUMB_NO_ACCESS,
   THUMB_NO_PREVIEW,
-  videoExts
+  videoExts,
+  audioExts,
+  isAudioExt
 } from './validation'
 import { parseSafeMode, subsystemEnabled } from './runtimeMode'
 import { needsFullWalk, parseIndexFormats, withFormat, type IndexFormats } from './indexFormat'
@@ -142,7 +168,8 @@ import { readLibrary, stopLibraryWorker } from './libraryWorkerClient'
 /** Which extensions go down the ffmpeg path, so video decode time can be
  *  reported separately from photo decode time - they differ by an order of
  *  magnitude and one mean over both explains neither. */
-const VIDEO_THUMB_EXTS = new Set(videoExts)
+// Music cover art comes out of ffmpeg too, so it shares the video lane.
+const VIDEO_THUMB_EXTS = new Set([...videoExts, ...audioExts])
 
 /** Logical cores, with a floor so a failure to read them cannot yield zero. */
 function cpuCount(): number {
@@ -401,6 +428,8 @@ let mountedBefore = new Set<string>()
  */
 function trackOpenDriveMount(mounted: Set<string>): void {
   const d = watchWanted
+  // Mid-eject the watcher is off on purpose; the poll after it decides.
+  if (d && isEjectBlocked(d)) return
   if (d && currentOpenDrive === d) {
     const was = mountedBefore.has(d)
     const is = mounted.has(d)
@@ -572,10 +601,11 @@ function createWindow(): void {
     icon,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
-      sandbox: false,
-      webSecurity: false,
-      // Nothing renders a <webview>, and with web security off one would be a
-      // second, unguarded way to load content into this process.
+      // Sandboxed, with web security on (Electron's default): a page that is
+      // compromised - a decoder bug in a photo or video, an injected script -
+      // gets neither Node nor the filesystem, only the named calls in the
+      // preload. Local media is served by the media: protocol, not file: reads.
+      sandbox: true,
       webviewTag: false
     }
   })
@@ -596,9 +626,9 @@ function createWindow(): void {
   })
   mainWindow.on('move', () => refreshMpvBounds())
   mainWindow.on('resize', () => refreshMpvBounds())
-  // Links open in the browser; nothing else reaches the OS. With webSecurity
-  // off, passing any scheme through would let page content launch file:,
-  // ms-settings: or any registered protocol handler.
+  // Links open in the browser; nothing else reaches the OS. Passing any scheme
+  // through would let page content launch file:, ms-settings: or any
+  // registered protocol handler.
   mainWindow.webContents.setWindowOpenHandler((details) => {
     if (/^https?:\/\//i.test(details.url)) void shell.openExternal(details.url)
     return { action: 'deny' }
@@ -879,6 +909,16 @@ async function sendDrivesNow(): Promise<void> {
           // So the card can say "this drive could not be verified" rather than
           // implying its catalogue state is known.
           identityUnverified: byLetter.get(p.letter)?.identityUnverified ?? false,
+          // Offered on the card; Windows still decides (see ejectPolicy.ts).
+          ejectable: canOfferEject(
+            {
+              name: p.letter,
+              connectionType: hw?.connection ?? 'unknown',
+              volumeId,
+              identityUnverified: byLetter.get(p.letter)?.identityUnverified ?? false
+            },
+            process.env.SystemDrive ?? 'C:'
+          ),
           // Counted by the verified volume, one indexed COUNT each. Sent with
           // the list so a card never shows "Not indexed yet" while a separate
           // request for its count is still on the way.
@@ -990,10 +1030,10 @@ app.whenReady().then(() => {
     let filePath = mediaUrlPath(request.url)
     if (filePath === null) return new Response('Bad request', { status: 400 })
 
-    // The renderer runs with webSecurity disabled so it can paint local media,
-    // which means any page content that reaches it could ask this handler for
-    // an arbitrary file. Only absolute local paths are served - no UNC shares,
-    // no null bytes, nothing relative.
+    // Any page content that reaches the renderer could ask this handler for an
+    // arbitrary file (the media: scheme is the page's one way to read local
+    // files). Only absolute local paths are served - no UNC shares, no null
+    // bytes, nothing relative - and only indexed ones, by the check below.
     if (!isSafeLocalPath(filePath)) {
       console.warn('[media protocol] Rejected non-local path request')
       return new Response('Forbidden', { status: 403 })
@@ -1216,6 +1256,7 @@ app.whenReady().then(() => {
   async function runScan(rawDrive: unknown, opts: { forceFull: boolean }): Promise<void> {
     const drivePath = normalizeDrive(rawDrive)
     if (!drivePath) return
+    if (isEjectBlocked(drivePath)) return diag('eject', `${drivePath}: scan refused - the drive is being ejected`)
     if (!subsystemEnabled(safeMode, 'scan')) {
       diag('safe-mode', `scan request for ${drivePath} refused (scan subsystem off)`)
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1298,14 +1339,24 @@ app.whenReady().then(() => {
           }
         }
       )
-      attachWatcher()
-      // A fresh full scan already walked every folder with today's formats.
-      recordIndexFormat(liveVolumeId)
+      // Stopped by a safe eject: the walk did not finish, so it is not recorded
+      // as one, and nothing re-opens the drive. The rows it found are kept.
+      const stoppedForEject = isEjectBlocked(drivePath)
+      if (!stoppedForEject) {
+        attachWatcher()
+        // A fresh full scan already walked every folder with today's formats.
+        recordIndexFormat(liveVolumeId)
+      }
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('scan-complete', { count, drive: drivePath })
       }
+      if (stoppedForEject) return diag('eject', `${drivePath}: scan stopped for the eject after ${count} files`)
       generateThumbsForDrive(drivePath)
-      enrichExifBackfill(() => isQuitting, whenViewportIdle).catch((err) => console.error('[exif backfill]', err))
+      // Corrected dates re-sort the gallery: say so, or a scan's videos stay
+      // filed under today until the drive is opened again.
+      enrichExifBackfill(() => isQuitting, whenViewportIdle)
+        .then((corrected) => corrected > 0 && sendFilesUpdated(drivePath, 'background'))
+        .catch((err) => console.error('[exif backfill]', err))
     } finally {
       scansInFlight.delete(drivePath)
     }
@@ -1326,7 +1377,7 @@ app.whenReady().then(() => {
       return
     }
     const drive = normalizeDrive(drivePath)
-    if (!drive) return
+    if (!drive || isEjectBlocked(drive)) return
     currentOpenDrive = drive
     ;(async () => {
       const t0 = Date.now()
@@ -1374,9 +1425,13 @@ app.whenReady().then(() => {
       if (liveVolumeId && indexed > 0 && subsystemEnabled(safeMode, 'exif')) {
         setTimeout(() => {
           if (isQuitting || currentOpenDrive !== drive) return
-          enrichExifBackfill(() => isQuitting || currentOpenDrive !== drive, whenViewportIdle, liveVolumeId).catch((err) =>
-            console.error('[exif backfill]', err)
+          enrichExifBackfill(
+            () => isQuitting || currentOpenDrive !== drive,
+            whenViewportIdle,
+            liveVolumeId
           )
+            .then((corrected) => corrected > 0 && sendFilesUpdated(drive, 'background'))
+            .catch((err) => console.error('[exif backfill]', err))
         }, 5000)
       }
       // Changes made outside DiskFrame - in Explorer, by another app, or while
@@ -1505,22 +1560,21 @@ app.whenReady().then(() => {
     const q = (raw ?? {}) as Partial<LibraryQuery>
     if (q.drive === ALL_DRIVES_KEY) {
       const navs = ['all', 'photos', 'videos', 'docs', 'screenshots', 'places', 'favourites']
-      const groups = ['day', 'month', 'year', 'location', 'favorites']
       return {
         drive: ALL_DRIVES_KEY,
         volumeId: null,
         volumeIds: await allDrivesIds(),
         nav: (navs.includes(String(q.nav)) ? q.nav : 'all') as LibraryQuery['nav'],
         search: typeof q.search === 'string' ? q.search.slice(0, 200) : '',
-        groupBy: (groups.includes(String(q.groupBy)) ? q.groupBy : 'day') as LibraryQuery['groupBy'],
+        groupBy: (GROUP_BYS as readonly string[]).includes(String(q.groupBy)) ? (q.groupBy as LibraryQuery['groupBy']) : 'day',
         order: q.order === 'reverse' ? 'reverse' : 'default',
+        sort: (SORT_KEYS as readonly string[]).includes(String(q.sort)) ? (q.sort as LibraryQuery['sort']) : 'date',
         bbox: normalizeBounds((q as { bbox?: unknown }).bbox)
       }
     }
     const drive = q.drive === SAMPLE_DRIVE_KEY ? SAMPLE_DRIVE_KEY : normalizeDrive(q.drive)
     if (!drive) return null
     const navs = ['all', 'photos', 'videos', 'docs', 'screenshots', 'places', 'favourites']
-    const groups = ['day', 'month', 'year', 'location', 'favorites']
     return {
       drive,
       // Read from the same live cache open-drive/scan primed - never trusted
@@ -1529,8 +1583,9 @@ app.whenReady().then(() => {
       volumeId: drive === SAMPLE_DRIVE_KEY ? null : getCachedVolumeId(drive),
       nav: (navs.includes(String(q.nav)) ? q.nav : 'all') as LibraryQuery['nav'],
       search: typeof q.search === 'string' ? q.search.slice(0, 200) : '',
-      groupBy: (groups.includes(String(q.groupBy)) ? q.groupBy : 'day') as LibraryQuery['groupBy'],
+      groupBy: (GROUP_BYS as readonly string[]).includes(String(q.groupBy)) ? (q.groupBy as LibraryQuery['groupBy']) : 'day',
       order: q.order === 'reverse' ? 'reverse' : 'default',
+      sort: (SORT_KEYS as readonly string[]).includes(String(q.sort)) ? (q.sort as LibraryQuery['sort']) : 'date',
       bbox: normalizeBounds((q as { bbox?: unknown }).bbox)
     }
   }
@@ -1556,11 +1611,14 @@ app.whenReady().then(() => {
   // Summaries, pages and map clusters are read on the library worker, never on
   // this thread (see libraryWorker.ts); each answer carries the version it was
   // read at, from the same snapshot as its rows.
-  ipcMain.handle('library-summary', async (_event, raw) => {
+  // An optional anchor (a file the renderer had at the top of the viewport)
+  // comes back as anchorIndex: where that file sits in this query's ordering.
+  ipcMain.handle('library-summary', async (_event, raw, rawAnchor) => {
     const q = await normalizeQuery(raw)
     if (!q) return { total: 0, groups: [], version: getCatalogueVersion() }
+    const anchor = normalizeAnchor(rawAnchor)
     const t0 = Date.now()
-    const res = await readLibrary(catalogueDbPath, { kind: 'summary', query: q }, () => getLibrarySummary(q))
+    const res = await readLibrary(catalogueDbPath, { kind: 'summary', query: q, anchor }, () => getLibrarySummary(q, anchor))
     diag('library', `summary ${q.drive}/${q.nav}/${q.groupBy}: ${res.total} files in ${res.groups.length} groups (${Date.now() - t0}ms)`)
     return res
   })
@@ -1744,7 +1802,7 @@ app.whenReady().then(() => {
 
   ipcMain.handle('delete-files-permanently', async (_event, filePaths: unknown) => {
     const refs = safePathRefs(filePaths)
-    const r = await deleteFilesPermanently(refs)
+    const r = await deleteFilesPermanently(refs, getDeleteModePref())
     pushFavourites(resolveVolumeIdForRefs(refs), refs)
     return r
   })
@@ -1753,7 +1811,7 @@ app.whenReady().then(() => {
   ipcMain.handle('empty-trash', async (_event, drivePath: unknown) => {
     const out = { success: true, count: 0, left: 0 }
     for (const v of await volumesFor(drivePath)) {
-      const r = await emptyTrash(v)
+      const r = await emptyTrash(v, getDeleteModePref())
       out.success &&= r.success
       out.count += r.count
       out.left += r.left
@@ -1790,6 +1848,11 @@ app.whenReady().then(() => {
     return true
   })
 
+  ipcMain.handle('get-delete-mode', () => getDeleteModePref())
+  ipcMain.handle('set-delete-mode', (_event, mode: unknown) => {
+    setDeleteModePref(parseDeleteMode(mode))
+    return getDeleteModePref()
+  })
   ipcMain.handle('get-hover-previews', () => getHoverPreviewsPref())
   ipcMain.handle('set-hover-previews', (_event, enabled: boolean) => {
     setHoverPreviewsPref(enabled)
@@ -1827,6 +1890,31 @@ app.whenReady().then(() => {
     getMode: getUpdateModePref,
     isBusy: () => transfersInFlight > 0,
     safeMode: safeMode.enabled
+  })
+  // 1.6.0: Update History / What's New and opt-in analytics (releaseAndPrivacy.ts).
+  // The version the user had before is read once and this one recorded at once,
+  // so an update is counted and announced once even if DiskFrame quits early.
+  const previousVersion = getLastSeenVersion()
+  if (previousVersion !== app.getVersion()) setLastSeenVersion(app.getVersion())
+  initReleaseHistory({
+    ipcMain,
+    fetch: (url, init) => net.fetch(url, init),
+    userData: app.getPath('userData'),
+    currentVersion: app.getVersion(),
+    previousVersion,
+    log: (m) => diag('updates', m)
+  })
+  initAnalytics({
+    app,
+    ipcMain,
+    fetch: (url, init) => net.fetch(url, init),
+    // No key in a build without one, and none in safe mode: then nothing is ever sent.
+    projectKey: safeMode.enabled ? '' : __DF_POSTHOG_KEY__,
+    currentVersion: app.getVersion(),
+    previousVersion,
+    getPrefs: getPrivacyPrefs,
+    setPrefs: setPrivacyPrefs,
+    log: (m) => diag('privacy', m)
   })
   initCalendar({
     db: catalogueDb,
@@ -2250,6 +2338,8 @@ app.whenReady().then(() => {
     }
     if (!fs.existsSync(folder)) return { ok: false, error: 'folder not found' }
     const cap = Math.min(Math.max(Number(maxFiles) || 5000, 1), 20000)
+    if (isEjectBlocked(folder)) return { ok: false, error: 'the drive is being ejected' }
+    folderIndexDrive = folder.slice(0, 2).toUpperCase()
     try {
       const r = await indexFolderBounded(folder, cap)
       sendFilesUpdated(r.drive, 'index-folder')
@@ -2260,8 +2350,12 @@ app.whenReady().then(() => {
     } catch (err) {
       console.error('[index-folder]', err)
       return { ok: false, error: String(err) }
+    } finally {
+      folderIndexDrive = null
     }
   })
+  /** The drive a folder is being added from, which an eject must wait for. */
+  let folderIndexDrive: string | null = null
 
   // Files and folders dropped on the window from Explorer (see dropImport.ts).
   let dropImporting = false
@@ -2331,6 +2425,146 @@ app.whenReady().then(() => {
     return true
   })
 
+  // ── SAFE EJECT ────────────────────────────────────────────────────────────
+  // A real Windows safe removal (driveEject.ps1). DiskFrame first lets go of
+  // the drive - every handle it could hold there is one of the things below -
+  // and only Windows' own confirmation counts as ejected. Nothing in the
+  // catalogue is touched: an ejected drive is simply a drive not connected.
+  const ejectPlans = new Map<string, EjectHelperResult>()
+  let ejecting = false
+  const onLetters = (letters: string[]) => (p: string | null | undefined): boolean =>
+    !!p && letters.includes(p.slice(0, 2).toUpperCase())
+
+  /** What must finish first (`blocking`) and what the eject will stop (`stops`). */
+  function ejectBusy(letters: string[]): { blocking: string | null; stops: string[] } {
+    const on = onLetters(letters)
+    // Never interrupted: a copy or move is refused-around, not stopped.
+    if (transfersInFlight > 0) return { blocking: 'transfer-running', stops: [] }
+    if (dropImporting || on(folderIndexDrive)) return { blocking: 'import-running', stops: [] }
+    const stops: string[] = []
+    if (letters.some((l) => scansInFlight.has(l))) stops.push('scan')
+    if (letters.some((l) => syncService.isRunning(l))) stops.push('check')
+    if (on(playingPath) || on(streamingPath)) stops.push('playback')
+    return { blocking: null, stops }
+  }
+
+  function ejectAnswer(r: EjectHelperResult | null, error?: string): Record<string, unknown> {
+    const err = error ?? r?.error ?? 'failed'
+    const veto = r && r.error === 'vetoed' ? vetoMessage(r.vetoType, r.vetoName, r.blockers) : null
+    return {
+      ok: !error && !!r?.ok,
+      error: error ? err : (r?.error ?? ''),
+      letters: r?.letters ?? [],
+      deviceName: r?.instanceId ? r.deviceName : null,
+      vetoType: r?.vetoType ?? 0,
+      message: !error && r?.ok ? '' : veto ? veto.reason : refusalMessage(err),
+      hint: veto?.hint ?? ''
+    }
+  }
+
+  /**
+   * Lets go of everything DiskFrame has open on these letters. Each kind of
+   * handle is stopped where it is owned; the block set before this call stops
+   * any of them from starting again (driveEnum.ts).
+   */
+  async function quiesceForEject(letters: string[]): Promise<string[]> {
+    const on = onLetters(letters)
+    const stopped: string[] = []
+    const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+    // A viewer showing a file from these drives closes, which stops its playback.
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('drive-ejecting', { letters })
+    // Asking a process or worker to stop is not the same as it having stopped:
+    // its folder handles close only when it exits, and Windows vetoes until then.
+    const exits: Promise<unknown>[] = []
+    for (const l of letters) {
+      // The scan's rows so far are kept; the reconcile applies nothing unfinished.
+      if (cancelScanUtilityProcess(l)) stopped.push(`scan of ${l}`)
+      exits.push(whenScanExited(l))
+      if (syncService.isRunning(l)) stopped.push(`check of ${l}`)
+      exits.push(syncService.cancel(l))
+      if (watcherManager.isWatching(l)) stopped.push(`watcher on ${l}`)
+      watcherManager.unwatchDrive(l)
+    }
+    const tExit = Date.now()
+    await Promise.race([Promise.all(exits), sleep(10_000)])
+    if (Date.now() - tExit > 50) stopped.push(`waited ${Date.now() - tExit}ms for them to exit`)
+    if (on(playingPath)) {
+      closeMpv()
+      playingPath = null
+      stopped.push('video playback')
+    }
+    if (on(streamingPath)) {
+      killActiveStream()
+      streamingPath = null
+      stopped.push('video stream')
+    }
+    // Queued thumbnails are dropped; one being made right now has its file open
+    // until it is done (sharp's cache is off, so nothing outlives it).
+    thumbQueue = {
+      visible: thumbQueue.visible.filter((p) => !on(p)),
+      prefetch: thumbQueue.prefetch.filter((p) => !on(p)),
+      background: thumbQueue.background.filter((p) => !on(p))
+    }
+    if (on(backgroundDrive)) backgroundDrive = null
+    const t = Date.now()
+    while ([...thumbInFlight].some(on) && Date.now() - t < 10_000) await sleep(100)
+    if (Date.now() - t > 150) stopped.push(`thumbnails (${Date.now() - t}ms)`)
+    // mpv and ffmpeg were killed without an exit to wait on; their handles go with them.
+    await sleep(300)
+    return stopped
+  }
+
+  ipcMain.handle('eject-plan', async (_event, raw: unknown) => {
+    const letter = normalizeDrive(raw)
+    const card = (lastDrivesPayload ?? []).find((d) => (d as { name?: string }).name === letter) as { ejectable?: boolean } | undefined
+    if (!letter || !card?.ejectable) return ejectAnswer(null, 'not-removable')
+    const plan = await runEjectHelper('plan', letter)
+    diag('eject', `${letter}: plan ${plan.ok ? `${plan.instanceId} [${plan.letters.join(' ')}] "${plan.deviceName}"` : `refused (${plan.error}) ${plan.deviceName ?? ''}`}`)
+    if (plan.ok) ejectPlans.set(letter, plan)
+    else ejectPlans.delete(letter)
+    return { ...ejectAnswer(plan), ...ejectBusy(plan.ok ? plan.letters : [letter]) }
+  })
+
+  ipcMain.handle('eject-drive', async (_event, raw: unknown) => {
+    const letter = normalizeDrive(raw)
+    // Only a device this session resolved and the user confirmed; the helper
+    // refuses again if the letter now holds a different one.
+    const plan = letter ? ejectPlans.get(letter) : undefined
+    if (!letter || !plan?.instanceId) return ejectAnswer(null, 'not-removable')
+    if (ejecting) return ejectAnswer(null, 'busy')
+    const letters = plan.letters.length ? plan.letters : [letter]
+    const busy = ejectBusy(letters)
+    if (busy.blocking) return ejectAnswer(null, busy.blocking)
+    ejecting = true
+    setEjectBlocked(letters, true)
+    let result: EjectHelperResult | null = null
+    try {
+      const t0 = Date.now()
+      const stopped = await quiesceForEject(letters)
+      diag('eject', `${letters.join(' ')}: DiskFrame let go in ${Date.now() - t0}ms - ${stopped.join(', ') || 'nothing was open'}`)
+      const t1 = Date.now()
+      // DiskFrame was just reading the drive: Windows can keep vetoing for some
+      // seconds after every handle is closed, so it is given longer to agree.
+      result = await runEjectHelper('eject', letter, plan.instanceId, stopped.length > 0 ? 20 : 4)
+      diag(
+        'eject',
+        `${letter}: ${result.ok ? 'ejected, confirmed by Windows' : `not ejected (${result.error})`} in ${Date.now() - t1}ms - ` +
+          `CR ${result.cmResult}, veto ${result.vetoType} "${result.vetoName ?? ''}", ${result.attempts} attempt(s)` +
+          (result.blockers.length ? `, held by ${result.blockers.map((b) => `${b.Process} (${b.Pid})`).join(', ')}` : '')
+      )
+      if (result.ok) ejectPlans.delete(letter)
+    } finally {
+      setEjectBlocked(letters, false)
+      ejecting = false
+      invalidateMountedVolumes()
+      // Ejected: its card goes, like any unplugged drive's. Kept: the next poll re-attaches
+      // the watcher and reconciles, and the open drive's thumbnails resume.
+      void sendDrives()
+      if (!result?.ok && currentOpenDrive && letters.includes(currentOpenDrive)) startBackgroundThumbs(currentOpenDrive)
+    }
+    return ejectAnswer(result)
+  })
+
   /**
    * Why one file would not paint.
    *
@@ -2364,6 +2598,14 @@ app.whenReady().then(() => {
     }
   })
 
+  // Title, artist, album and length for the viewer's music player.
+  ipcMain.handle('get-audio-tags', async (_event, raw: unknown, volumeId?: unknown) => {
+    const filePath = typeof raw === 'string' ? raw : ''
+    if (!isSafeLocalPath(filePath) || !isAudioExt(extname(filePath))) return null
+    const a = checkPathAvailability(filePath, rowVolume(volumeId))
+    return a.status === 'ok' ? readAudioTags(a.resolved) : null
+  })
+
   ipcMain.handle('drive-availability', async () => {
     try {
       return await getDriveAvailability()
@@ -2380,28 +2622,6 @@ app.whenReady().then(() => {
       return []
     }
   })
-
-  // ── VAULT / HIDE ──
-  ipcMain.handle('hide-files', (_event, filePaths: string[]) => {
-    const results: { path: string; ok: boolean }[] = []
-    for (const p of safePathList(filePaths)) {
-      const r = hideFile(p)
-      results.push({ path: p, ok: !!r })
-    }
-    return results
-  })
-
-  ipcMain.handle('unhide-file', (_event, filePath: string, pin: string) => {
-    if (!isSafeLocalPath(filePath) || typeof pin !== 'string') return false
-    return unhideFile(filePath, pin)
-  })
-
-  ipcMain.handle('get-pin', () => getPin())
-  ipcMain.handle('set-pin', (_event, pin: string) => {
-    setPin(pin)
-    return true
-  })
-  ipcMain.handle('verify-pin', (_event, pin: string) => verifyPin(pin))
 
   // Copy and move differ only in the filesystem call and how the index row is
   // carried over, so they share one implementation. Both used to open their own
@@ -2444,19 +2664,55 @@ app.whenReady().then(() => {
   // destination or not there at all, and a move's original is removed only
   // after its copy is verified. Files not reached stay exactly where they were.
   let transferCancelRequested = false
+  // Pausing is the same between-files stop, held open until Resume or Cancel.
+  // The transfer still counts as running, so eject and update stay refused.
+  let transferPauseRequested = false
+  let resumeTransfer: (() => void) | null = null
   ipcMain.handle('fs-cancel-transfer', () => {
     if (transfersInFlight > 0) transferCancelRequested = true
+    resumeTransfer?.()
     return transfersInFlight > 0
+  })
+  ipcMain.handle('fs-pause-transfer', (_event, paused: unknown) => {
+    if (transfersInFlight === 0) return false
+    transferPauseRequested = paused === true
+    if (!transferPauseRequested) resumeTransfer?.()
+    return true
+  })
+  // A reloaded window has lost the dialog and its Resume button, so a paused
+  // transfer would wait forever (and keep eject and updates refused). Stop it
+  // at the same between-files point Cancel uses, and tell the new page once.
+  let transferNotice: string | null = null
+  mainWindow?.webContents.on('did-start-loading', () => {
+    if (!transferPauseRequested || !resumeTransfer) return
+    transferCancelRequested = true
+    resumeTransfer()
+    transferNotice =
+      'A paused transfer was stopped when the window reloaded. Files already transferred are complete.'
+  })
+  ipcMain.handle('fs-transfer-notice', () => {
+    const n = transferNotice
+    transferNotice = null
+    return n
   })
 
   async function transferFiles(
     payload: unknown,
     mode: 'copy' | 'move'
-  ): Promise<{ success: string[]; failed: { path: string; error: string }[]; cancelled: number }> {
-    const { filePaths, destDrive, destDir } = (payload ?? {}) as { filePaths?: unknown; destDrive?: unknown; destDir?: unknown }
+  ): Promise<{
+    success: string[]
+    failed: { path: string; error: string }[]
+    cancelled: number
+    renamed: number
+  }> {
+    const { filePaths, destDrive, destDir } = (payload ?? {}) as {
+      filePaths?: unknown
+      destDrive?: unknown
+      destDir?: unknown
+    }
     const sources = safePathList(filePaths)
     const drive = normalizeDrive(destDrive)
-    if (!drive || sources.length === 0) return { success: [], failed: [], cancelled: 0 }
+    if (!drive || sources.length === 0) return { success: [], failed: [], cancelled: 0, renamed: 0 }
 
     // A folder the user picked on the destination drive, or that drive's root.
     // Anything else - another drive, a relative path, a folder that is not
@@ -2466,23 +2722,85 @@ app.whenReady().then(() => {
       const dir = String(destDir)
       const isDir = isSafeLocalPath(dir) && (await fs.promises.stat(dir).then((s) => s.isDirectory(), () => false))
       if (!isDir || normalizeDrive(dir.slice(0, 2)) !== drive) {
-        const error = isDir ? 'Destination folder is not on that drive' : 'Destination folder does not exist or cannot be opened'
-        return { success: [], failed: sources.map((p) => ({ path: p, error })), cancelled: 0 }
+        const error = isDir
+          ? 'Destination folder is not on that drive'
+          : 'Destination folder does not exist or cannot be opened'
+        return {
+          success: [],
+          failed: sources.map((p) => ({ path: p, error })),
+          cancelled: 0,
+          renamed: 0
+        }
       }
       destRoot = dir
+    }
+    // Checked here, with no await before the count goes up, so an eject that
+    // found no transfer running cannot have one start under it.
+    if (isEjectBlocked(drive) || sources.some((p) => isEjectBlocked(p))) {
+      return {
+        success: [],
+        failed: sources.map((p) => ({ path: p, error: 'The drive is being ejected' })),
+        cancelled: 0,
+        renamed: 0
+      }
     }
     const success: string[] = []
     const failed: { path: string; error: string }[] = []
     let completed = 0
     let cancelled = 0
+    // Saved under "name (1)" because the name was taken at the destination.
+    let renamed = 0
+    let pausedMs = 0
+    // Bytes actually written at the destination, for the dialog's speed. A
+    // same-drive move is a rename and writes nothing, so it adds nothing.
+    let bytesWritten = 0
+    // Running totals, not deltas, so the dialog may drop all but the latest.
+    // `active` is true while `currentFile` is the file being worked on and
+    // false once it is finished (either way).
+    const progress = (currentFile: string, active: boolean, paused = false): void => {
+      if (!mainWindow || mainWindow.isDestroyed()) return
+      mainWindow.webContents.send('fs-io-progress', {
+        completed,
+        total: sources.length,
+        currentFile,
+        active,
+        failed: failed.length,
+        bytesWritten,
+        paused,
+        pausedMs,
+        renamed
+      })
+    }
+    // A file has arrived once the filesystem says so. Failing to update the
+    // index a moment later (the drive just unplugged) is logged, not reported
+    // as the file failing: for a move that would say the original is still in
+    // place when it is not.
+    const record = (fn: () => void): void => {
+      try {
+        fn()
+      } catch (err) {
+        console.error(`[fs-${mode}] Transferred, but the index was not updated:`, err)
+      }
+    }
     transfersInFlight++
     transferCancelRequested = false
+    transferPauseRequested = false
     try {
       for (const src of sources) {
+        if (transferPauseRequested && !transferCancelRequested) {
+          const t0 = Date.now()
+          const resumed = new Promise<void>((resolve) => (resumeTransfer = resolve))
+          progress(completed > 0 ? basename(sources[completed - 1]) : '', false, true)
+          // A window reload while paused cancels here (did-start-loading above).
+          await resumed
+          resumeTransfer = null
+          pausedMs += Date.now() - t0
+        }
         if (transferCancelRequested) {
           cancelled = sources.length - completed
           break
         }
+        progress(basename(src), true)
         try {
           // The file as it is now, which for a relinked folder is not the stored path.
           const real = resolveStoredPath(src)
@@ -2490,7 +2808,9 @@ app.whenReady().then(() => {
 
           if (mode === 'copy') {
             const dest = await copyToFreeName(real, destRoot)
-            recordCopiedFile(src, dest, drive)
+            if (basename(dest) !== basename(real)) renamed++
+            bytesWritten += (await fs.promises.stat(dest).catch(() => null))?.size ?? 0
+            record(() => recordCopiedFile(src, dest, drive))
           } else {
             let dest: string
             try {
@@ -2506,9 +2826,19 @@ app.whenReady().then(() => {
                 await fs.promises.unlink(dest).catch(() => {})
                 throw new Error('Copy did not complete; the original was kept')
               }
-              await fs.promises.unlink(real)
+              // An original that cannot be removed (open in another app, read-
+              // only) stays, and so the copy goes: otherwise the file would be
+              // in both places while being reported as not moved.
+              try {
+                await fs.promises.unlink(real)
+              } catch (unlinkErr) {
+                await fs.promises.unlink(dest).catch(() => {})
+                throw unlinkErr
+              }
+              bytesWritten += b.size
             }
-            recordMovedFile(src, dest, drive)
+            if (basename(dest) !== basename(real)) renamed++
+            record(() => recordMovedFile(src, dest, drive))
           }
           success.push(src)
         } catch (err: any) {
@@ -2517,22 +2847,18 @@ app.whenReady().then(() => {
         }
 
         completed++
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('fs-io-progress', {
-            completed,
-            total: sources.length,
-            currentFile: basename(src)
-          })
-        }
+        progress(basename(src), false)
       }
     } finally {
       transfersInFlight--
       transferCancelRequested = false
+      transferPauseRequested = false
+      resumeTransfer = null
     }
 
     // The user initiated this, so the destination gallery applies it directly.
     sendFilesUpdated(drive, 'initial')
-    return { success, failed, cancelled }
+    return { success, failed, cancelled, renamed }
   }
 
   ipcMain.handle('fs-copy-paste', (_event, payload) => transferFiles(payload, 'copy'))
@@ -2540,11 +2866,13 @@ app.whenReady().then(() => {
 
   ipcMain.handle('get-video-play-info', async (_event, { filePath, startSecs }: { filePath: string; startSecs?: number }) => {
     if (!isSafeLocalPath(filePath)) throw new Error('Invalid file path')
+    if (isEjectBlocked(filePath)) throw new Error('Drive is being ejected')
     const res = resolveMediaFile(filePath)
     if (!res.exists) {
       throw new Error(`File not found: ${filePath}`)
     }
     const targetPath = res.path
+    streamingPath = targetPath
     const port = await initStreamServer()
     authorizeStreamPath(targetPath)
     const probe = await probeMedia(targetPath)
@@ -2568,8 +2896,12 @@ app.whenReady().then(() => {
 
   ipcMain.handle('stop-video-stream', () => {
     killActiveStream()
+    streamingPath = null
     return true
   })
+  /** What mpv and the stream server have open, so an eject stops only playback from that drive. */
+  let playingPath: string | null = null
+  let streamingPath: string | null = null
 
   ipcMain.handle('start-mpv', (_event, { filePath, relativeBounds, deferShow, volumeId }) => {
     if (!subsystemEnabled(safeMode, 'mpv')) {
@@ -2577,6 +2909,7 @@ app.whenReady().then(() => {
       throw new Error('mpv disabled in safe mode')
     }
     if (!isSafeLocalPath(filePath)) throw new Error('Invalid file path')
+    if (isEjectBlocked(filePath)) throw new Error('Drive is being ejected')
     // The row's own volume, when the viewer knows it: never play another
     // volume's file that now sits at the same path (All Drives).
     if (typeof volumeId === 'string' && volumeId) {
@@ -2587,6 +2920,7 @@ app.whenReady().then(() => {
     if (!res.exists) {
       throw new Error(`File not found on disk: ${filePath}`)
     }
+    playingPath = res.path
     return initMpv(res.path, relativeBounds, mainWindow, { deferShow: deferShow === true })
   })
 
@@ -2600,8 +2934,11 @@ app.whenReady().then(() => {
 
   ipcMain.on('mpv-reveal', () => revealMpv())
 
+  ipcMain.on('mpv-hold', (_event, hidden: unknown) => holdMpv(hidden === true))
+
   ipcMain.on('mpv-close', () => {
     closeMpv()
+    playingPath = null
   })
 
   ipcMain.on('start-native-drag', (event, filePaths: string[], image?: { dataUrl?: unknown; scale?: unknown }) => {

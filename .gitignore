@@ -7,3 +7,9 @@ out
 resources/bin/win/mpv.exe
 graphify-out/
 Claude outputs/
+# Local debug output: holds personal paths and file names (repo is public)
+/debug_out.txt
+/*_out.txt
+/out_log.txt
+/eslint*.json
+/test_thumb*.jpg

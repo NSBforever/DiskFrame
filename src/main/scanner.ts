@@ -2,7 +2,7 @@ import { join, basename, extname, dirname } from 'path'
 import * as fs from 'fs'
 import * as cp from 'child_process'
 import { readPhotoMeta } from './photoGps'
-import { fsEarliest, type DateSource } from './captureTime'
+import { fsEarliest, videoCaptureTime, type DateSource } from './captureTime'
 import type { DiscoveryPrefs } from './discovery'
 import { CALENDAR_SCHEMA_SQL } from './calendarStore'
 import { ensureConsentSchema, type ConsentDb } from './calendarConsent'
@@ -28,15 +28,16 @@ import {
   hasMediaExtension,
   isGeneratedAsset,
   videoExts,
+  audioExts,
   allExts,
   thumbnailExts
 } from './validation'
-import { listMountedVolumes } from './driveEnum'
+import { listMountedVolumes, isEjectBlocked } from './driveEnum'
 import { isIndexableMediaFile } from './mediaSniff'
 import { heicToJpeg } from './heicPool'
 import { readLibrary } from './libraryWorkerClient'
 import { LibraryReads, EPOCH_SCHEMA_SQL, type MapCluster } from './libraryReads'
-import { recycle, driveTypes } from './recycleBin'
+import { driveTypes, parseDeleteMode, removeFile, type DeleteMode } from './recycleBin'
 import { UPDATE_THUMB_SQL, RECORD_THUMB_FAILURE_SQL } from './thumbRecords'
 import { moveVolumeToLetter, type LetterDb } from './driveLetter'
 import { thumbShape, THUMB_MAX_ASPECT } from './thumbShape'
@@ -107,7 +108,16 @@ function parseISO6709(locStr: string): { lat: number; lng: number } | null {
   return null
 }
 
-async function getMovMetadata(filePath: string): Promise<{ date: Date | null; lat: number | null; lng: number | null; rotation: number } | null> {
+async function getMovMetadata(
+  filePath: string,
+  mtimeMs: number | null
+): Promise<{
+  date: Date | null
+  offsetMin: number | null
+  lat: number | null
+  lng: number | null
+  rotation: number
+} | null> {
   return new Promise((resolve) => {
     const ffprobeProc = cp.spawn(ffprobeExe, [
       '-v',
@@ -143,19 +153,9 @@ async function getMovMetadata(filePath: string): Promise<{ date: Date | null; la
 
         const videoStream = streams.find((s: { codec_type?: string }) => s.codec_type === 'video')
         
-        let date: Date | null = null
-        let dateStr = ''
-        if (format.tags && format.tags.creation_time) {
-          dateStr = format.tags.creation_time
-        } else if (videoStream && videoStream.tags && videoStream.tags.creation_time) {
-          dateStr = videoStream.tags.creation_time
-        }
-        if (dateStr) {
-          const parsed = new Date(dateStr)
-          if (!isNaN(parsed.getTime())) {
-            date = parsed
-          }
-        }
+        const capture = videoCaptureTime(format.tags, videoStream?.tags, mtimeMs)
+        const date = capture?.date ?? null
+        const offsetMin = capture?.offsetMin ?? null
 
         let lat: number | null = null
         let lng: number | null = null
@@ -191,7 +191,7 @@ async function getMovMetadata(filePath: string): Promise<{ date: Date | null; la
           }
         }
 
-        resolve({ date, lat, lng, rotation })
+        resolve({ date, offsetMin, lat, lng, rotation })
       } catch {
         resolve(null)
       }
@@ -227,9 +227,6 @@ const thumbDir = join(app.getPath('userData'), 'thumbs')
 const THUMB_SIZE = 300
 if (!fs.existsSync(thumbDir)) fs.mkdirSync(thumbDir, { recursive: true })
 
-// Hidden vault folder
-const vaultDir = join(app.getPath('userData'), 'vault')
-if (!fs.existsSync(vaultDir)) fs.mkdirSync(vaultDir, { recursive: true })
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS files (
@@ -655,6 +652,13 @@ if (!deletePrefsCols.includes('hover_previews')) {
     console.error('Error migrating delete_prefs (hover_previews):', e)
   }
 }
+if (!deletePrefsCols.includes('delete_mode')) {
+  try {
+    db.prepare("ALTER TABLE delete_prefs ADD COLUMN delete_mode TEXT DEFAULT 'recycle'").run()
+  } catch (e) {
+    console.error('Error migrating delete_prefs (delete_mode):', e)
+  }
+}
 if (!deletePrefsCols.includes('ai_search_button')) {
   try {
     db.prepare('ALTER TABLE delete_prefs ADD COLUMN ai_search_button INTEGER DEFAULT 1').run()
@@ -684,7 +688,12 @@ for (const [col, type] of [
   ['drive_scope', 'TEXT'],
   ['discovery_cross_drive', 'INTEGER DEFAULT 0'],
   ['home_lat', 'REAL'],
-  ['home_lng', 'REAL']
+  ['home_lng', 'REAL'],
+  // 1.6.0: What's New, and opt-in analytics (analytics.ts). Consent NULL = never asked = no.
+  ['last_seen_version', 'TEXT'],
+  ['analytics_consent', 'INTEGER'],
+  ['crash_consent', 'INTEGER'],
+  ['install_id', 'TEXT']
 ] as const) {
   if (!deletePrefsCols.includes(col)) db.prepare(`ALTER TABLE delete_prefs ADD COLUMN ${col} ${type}`).run()
 }
@@ -715,21 +724,6 @@ export interface ScannedFile {
   date_offset_min?: number | null
 }
 
-// ─── PIN MANAGEMENT ───────────────────────────────────────────────────────────
-export function getPin(): string | null {
-  const row = db.prepare('SELECT pin FROM vault_pin WHERE id = 1').get() as
-    | { pin: string }
-    | undefined
-  return row?.pin ?? null
-}
-
-export function setPin(pin: string): void {
-  db.prepare('INSERT OR REPLACE INTO vault_pin (id, pin) VALUES (1, ?)').run(pin)
-}
-
-export function verifyPin(pin: string): boolean {
-  return getPin() === pin
-}
 
 // ─── DELETE PREFS ─────────────────────────────────────────────────────────────
 export function getSkipConfirm(): boolean {
@@ -817,6 +811,24 @@ export function setHoverPreviewsPref(enabled: boolean): void {
   }
 }
 
+/** Settings > Deleting files: what Empty Trash and Delete permanently do. */
+export function getDeleteModePref(): DeleteMode {
+  try {
+    const row = db.prepare('SELECT delete_mode FROM delete_prefs WHERE id = 1').get() as
+      | { delete_mode: string | null }
+      | undefined
+    return parseDeleteMode(row?.delete_mode)
+  } catch {
+    return 'recycle'
+  }
+}
+
+export function setDeleteModePref(mode: DeleteMode): void {
+  const exists = db.prepare('SELECT id FROM delete_prefs WHERE id = 1').get()
+  if (exists) db.prepare('UPDATE delete_prefs SET delete_mode = ? WHERE id = 1').run(mode)
+  else db.prepare('INSERT OR REPLACE INTO delete_prefs (id, delete_mode) VALUES (1, ?)').run(mode)
+}
+
 /** The floating bottom-right button that opens the fuzzy/place-name search overlay. */
 export function getAiSearchButtonPref(): boolean {
   try {
@@ -888,6 +900,37 @@ export function setDriveScopePref(json: string): void {
   db.prepare('UPDATE delete_prefs SET drive_scope = ? WHERE id = 1').run(json)
 }
 
+/** The version whose What's New the user has seen (null on a fresh profile). */
+export function getLastSeenVersion(): string | null {
+  const row = db.prepare('SELECT last_seen_version v FROM delete_prefs WHERE id = 1').get() as { v: string | null } | undefined
+  return row?.v ?? null
+}
+export function setLastSeenVersion(version: string): void {
+  db.prepare('INSERT OR IGNORE INTO delete_prefs (id) VALUES (1)').run()
+  db.prepare('UPDATE delete_prefs SET last_seen_version = ? WHERE id = 1').run(version)
+}
+
+/** Opt-in analytics state (analytics.ts). Consent null = never asked, which means no. */
+export interface PrivacyPrefs {
+  analytics: boolean | null
+  crashes: boolean | null
+  installId: string | null
+}
+export function getPrivacyPrefs(): PrivacyPrefs {
+  const row = db.prepare('SELECT analytics_consent a, crash_consent c, install_id i FROM delete_prefs WHERE id = 1').get() as
+    | { a: number | null; c: number | null; i: string | null }
+    | undefined
+  const flag = (v: number | null | undefined): boolean | null => (v === 1 ? true : v === 0 ? false : null)
+  return { analytics: flag(row?.a), crashes: flag(row?.c), installId: row?.i ?? null }
+}
+export function setPrivacyPrefs(p: { analytics?: boolean; crashes?: boolean; installId?: string }): PrivacyPrefs {
+  db.prepare('INSERT OR IGNORE INTO delete_prefs (id) VALUES (1)').run()
+  if (typeof p.analytics === 'boolean') db.prepare('UPDATE delete_prefs SET analytics_consent = ? WHERE id = 1').run(p.analytics ? 1 : 0)
+  if (typeof p.crashes === 'boolean') db.prepare('UPDATE delete_prefs SET crash_consent = ? WHERE id = 1').run(p.crashes ? 1 : 0)
+  if (typeof p.installId === 'string') db.prepare('UPDATE delete_prefs SET install_id = ? WHERE id = 1').run(p.installId)
+  return getPrivacyPrefs()
+}
+
 export function getDiscoveryPrefs(): DiscoveryPrefs {
   const row = db.prepare('SELECT discovery_cross_drive c, home_lat la, home_lng lo FROM delete_prefs WHERE id = 1').get() as
     | { c: number | null; la: number | null; lo: number | null }
@@ -946,43 +989,11 @@ export function setStartFullscreenPref(enabled: boolean): void {
   }
 }
 
-// ─── HIDE/LOCK FILES ──────────────────────────────────────────────────────────
-export function hideFile(filePath: string): { vaultPath: string } | null {
-  const file = db.prepare('SELECT * FROM files WHERE path = ?').get(filePath) as
-    | ScannedFile
-    | undefined
-  if (!file) return null
-
-  // Move file to vault
-  const hash = createHash('md5').update(filePath).digest('hex')
-  const vaultPath = join(vaultDir, hash + file.ext)
-  try {
-    fs.renameSync(filePath, vaultPath)
-    db.prepare('UPDATE files SET hidden = 1, vault_path = ? WHERE path = ?').run(
-      vaultPath,
-      filePath
-    )
-    return { vaultPath }
-  } catch (e) {
-    console.error('[hide] failed', e)
-    return null
-  }
-}
-
-export function unhideFile(filePath: string, pin: string): boolean {
-  if (!verifyPin(pin)) return false
-  const file = db.prepare('SELECT * FROM files WHERE path = ?').get(filePath) as
-    | ScannedFile
-    | undefined
-  if (!file?.vault_path) return false
-  try {
-    fs.renameSync(file.vault_path, filePath)
-    db.prepare('UPDATE files SET hidden = 0, vault_path = NULL WHERE path = ?').run(filePath)
-    return true
-  } catch {
-    return false
-  }
-}
+// The hidden/vault_path columns and the vault_pin table are kept for old
+// databases. The "hide into a PIN vault" feature they belonged to never had a
+// UI in any release; its IPC (which moved user files and returned the PIN in
+// plain text) was reachable only through a raw ipcRenderer bridge, and was
+// removed with it.
 
 // ─── TRASH / RECYCLE BIN LIFECYCLE ───────────────────────────────────────────
 /** Trashed rows for one volume - see getFavourites for why a legacy row with
@@ -1072,11 +1083,15 @@ export function restoreFiles(refs: PathRef[]): { success: string[]; failed: stri
  * file stays put; every caller skips its row DELETE on a throw, so the row
  * stays in DiskFrame's Trash to be retried or reported.
  */
-async function safeDelete(filePath: string): Promise<void> {
-  await recycle(filePath, await driveTypes(), (await import('trash')).default)
+async function safeDelete(filePath: string, mode: DeleteMode = 'recycle'): Promise<void> {
+  const types = mode === 'permanent' ? null : await driveTypes()
+  await removeFile(filePath, mode, types, (await import('trash')).default)
 }
 
-export async function deleteFilesPermanently(refs: PathRef[]): Promise<{ success: string[]; failed: string[] }> {
+export async function deleteFilesPermanently(
+  refs: PathRef[],
+  mode: DeleteMode = 'recycle'
+): Promise<{ success: string[]; failed: string[] }> {
   const success: string[] = []
   const failed: string[] = []
   const selectAll = db.prepare('SELECT * FROM files WHERE path = ?')
@@ -1125,10 +1140,10 @@ export async function deleteFilesPermanently(refs: PathRef[]): Promise<{ success
           continue
         }
         if (availability === 'ok') {
-          await safeDelete(p)
+          await safeDelete(p, mode)
         }
         if (file.vault_path && fs.existsSync(file.vault_path)) {
-          await safeDelete(file.vault_path)
+          await safeDelete(file.vault_path, mode)
         }
         dropThumb(file.thumb, p)
         // Deletes exactly the row just inspected above, by its own identity -
@@ -1152,7 +1167,10 @@ export async function deleteFilesPermanently(refs: PathRef[]): Promise<{ success
  * must never touch another drive's trashed files. `volumeId` null (identity
  * unresolved) empties nothing rather than guessing.
  */
-export async function emptyTrash(volumeId: string | null): Promise<{ success: boolean; count: number; left: number }> {
+export async function emptyTrash(
+  volumeId: string | null,
+  mode: DeleteMode = 'recycle'
+): Promise<{ success: boolean; count: number; left: number }> {
   if (!volumeId) return { success: true, count: 0, left: 0 }
   const toPurge = db
     .prepare('SELECT * FROM files INDEXED BY idx_files_trashed WHERE trashed_at IS NOT NULL AND volume_id = ?')
@@ -1169,10 +1187,10 @@ export async function emptyTrash(volumeId: string | null): Promise<{ success: bo
         continue
       }
       if (availability === 'ok') {
-        await safeDelete(file.path)
+        await safeDelete(file.path, mode)
       }
       if (file.vault_path && fs.existsSync(file.vault_path)) {
-        await safeDelete(file.vault_path)
+        await safeDelete(file.vault_path, mode)
       }
       dropThumb(file.thumb, file.path)
       // Scoped to this exact row's identity - a bare path DELETE would remove
@@ -1607,8 +1625,8 @@ export async function generateThumbForFile(
     return (await heicToJpeg(fullPath, thumbPath, { size: THUMB_SIZE, quality: 80 })) ? thumbPath : null
   }
 
-  if (videoExts.includes(lowerExt)) {
-    return generateVideoThumb(fullPath, volumeId)
+  if (videoExts.includes(lowerExt) || audioExts.includes(lowerExt)) {
+    return generateVideoThumb(fullPath, volumeId, audioExts.includes(lowerExt))
   }
 
   return null
@@ -1682,7 +1700,8 @@ function runFfmpegOffMain(args: string[], outPath: string, timeoutMs: number): P
 
 function extractScaledFrame(
   fullPath: string,
-  seekSecs: number | string,
+  /** null: no seek - embedded cover art is dropped by any input seek, even to 0. */
+  seekSecs: number | string | null,
   outPath: string,
   size: number
 ): Promise<boolean> {
@@ -1698,8 +1717,7 @@ function extractScaledFrame(
       '1',
       // Before -i: ffmpeg seeks by keyframe without decoding the frames it
       // skips. After -i it would decode from zero every time.
-      '-ss',
-      seekSecs.toString(),
+      ...(seekSecs === null ? [] : ['-ss', seekSecs.toString()]),
       '-i',
       fullPath,
       '-vframes',
@@ -1759,7 +1777,9 @@ function extractScaledFrame(
 
 async function generateVideoThumb(
   fullPath: string,
-  volumeId?: string | null
+  volumeId?: string | null,
+  /** Music: the "frame" is embedded cover art, a single picture at 0s. */
+  audio = false
 ): Promise<string | null> {
   const thumbPath = thumbKeyFor(fullPath, volumeId).scoped
   const hash = makeHash(fullPath)
@@ -1773,11 +1793,14 @@ async function generateVideoThumb(
     // 0.2s rather than 0: the very first frame of phone video is often black or
     // a partial keyframe. Falling back to 0 covers clips shorter than that and
     // containers whose timestamps do not start at zero.
-    let ok = await extractScaledFrame(fullPath, 0.2, tempOut, THUMB_SIZE)
-    if (!ok) ok = await extractScaledFrame(fullPath, 0, tempOut, THUMB_SIZE)
+    // Music has its cover art or nothing at all: one try, so a library of
+    // songs without art costs one ffmpeg run each, not two.
+    let ok = await extractScaledFrame(fullPath, audio ? null : 0.2, tempOut, THUMB_SIZE)
+    if (!ok && !audio) ok = await extractScaledFrame(fullPath, 0, tempOut, THUMB_SIZE)
 
     if (!ok) {
-      console.warn(`[DIAG:FRAME_EXTRACT_FAILED] for: "${fullPath}"`)
+      // A song without cover art is normal, not a failure worth a log line.
+      if (!audio) console.warn(`[DIAG:FRAME_EXTRACT_FAILED] for: "${fullPath}"`)
       return null
     }
 
@@ -1946,6 +1969,21 @@ const relabelStmt = db.prepare(
   `UPDATE files SET date=?, year=?, month=?, date_source=?, date_offset_min=? WHERE path=? AND volume_id IS ? AND date_source='mtime'`
 )
 
+// Videos dated by a transfer or export instead of their recording (see
+// captureTime.videoCaptureTime): the stored quicktime date is later than the
+// file's own mtime, which no recording can be. Read once more and marked 4,
+// so a file the re-read cannot improve is not selected again.
+// ponytail: only catches dates AFTER mtime; a transcode whose mtime was also
+// reset still has the export date until its file changes or is re-scanned.
+const REDATE_SQL = `(exif_checked IN (1, 2, 3) AND date_source = 'quicktime' AND mtime IS NOT NULL
+                     AND CAST(strftime('%s', date) AS INTEGER) * 1000 > mtime + 3600000)`
+const redateStmt = db.prepare(
+  `UPDATE files SET date=?, year=?, month=?, date_source=?, date_offset_min=? WHERE path=? AND volume_id IS ? AND date_source='quicktime'`
+)
+const markRedatedStmt = db.prepare(
+  'UPDATE files SET exif_checked = 4 WHERE path = ? AND volume_id IS ?'
+)
+
 /** Extensions read with exifr; their positions needed the hemisphere fix. */
 const VIDEO_EXIF_EXTS = new Set(videoExts)
 
@@ -1958,7 +1996,7 @@ let exifBackfillRunning = false
  * The scan pass only records filesystem mtime, which is the *copy* time for
  * anything transferred off a phone or camera - that is what collapsed a large
  * share of the library into the current month. This replaces it with
- * DateTimeOriginal / QuickTime creation_time where the file actually has one,
+ * DateTimeOriginal / a video's capture time where the file actually has one,
  * and leaves the mtime in place where it doesn't (never "today", never 1970).
  * `exif_checked` makes the pass resumable, so a relaunch continues instead of
  * re-parsing the whole library.
@@ -1988,7 +2026,8 @@ export async function enrichExifBackfill(
          WHERE trashed_at IS NULL AND ext IN (${placeholders})
            AND (exif_checked = 0
                 OR (exif_checked = 1 AND lat IS NOT NULL AND ext NOT IN (${videoList.map(() => '?').join(',')}))
-                OR (exif_checked IN (1, 2) AND date_source = 'mtime'))
+                OR (exif_checked IN (1, 2) AND date_source = 'mtime')
+                OR ${REDATE_SQL})
            ${volumeId ? 'AND volume_id = ?' : ''}
          ORDER BY date DESC`
       )
@@ -2018,12 +2057,13 @@ export async function enrichExifBackfill(
         if (shouldStop?.()) return
         const { path: fullPath, ext, volume_id: rowVolumeId, exif_checked: wasChecked, date_source: rowSource } = pending[cursor++]
         const relabel = wasChecked > 0 && rowSource === 'mtime'
+        const redate = wasChecked > 0 && wasChecked < 4 && rowSource === 'quicktime'
         const lowerExt = ext.toLowerCase()
         // A file that cannot be reached right now (drive unplugged, path on a
         // letter the volume no longer has) is left unchecked for a later pass.
         // It used to be marked checked like a file with no metadata, so a
         // drive that was offline during one pass lost its dates and GPS for good.
-        if (!(await fs.promises.access(fullPath).then(() => true, () => false))) {
+        if (isEjectBlocked(fullPath) || !(await fs.promises.access(fullPath).then(() => true, () => false))) {
           checked++
           continue
         }
@@ -2035,11 +2075,29 @@ export async function enrichExifBackfill(
           let source: DateSource = 'quicktime'
 
           if (VIDEO_EXIF_EXTS.has(lowerExt)) {
-            const meta = await getMovMetadata(fullPath)
-            if (meta) {
-              date = meta.date
-              lat = meta.lat
-              lng = meta.lng
+            const st = await fs.promises.stat(fullPath)
+            const meta = await getMovMetadata(fullPath, st.mtimeMs)
+            if (meta) ({ date, offsetMin, lat, lng } = meta)
+            if (redate) {
+              // No capture time survives the checks: the filesystem's own
+              // earliest date, as for a video that never had one.
+              const fsDate = isUsableCaptureDate(date)
+                ? null
+                : fsEarliest(st.mtimeMs, st.birthtimeMs)
+              const d = fsDate ? new Date(fsDate.ms) : (date as Date)
+              redateStmt.run(
+                d.toISOString(),
+                d.getFullYear().toString(),
+                d.toLocaleString('default', { month: 'long' }),
+                fsDate?.source ?? 'quicktime',
+                fsDate ? null : offsetMin,
+                fullPath,
+                rowVolumeId
+              )
+              markRedatedStmt.run(fullPath, rowVolumeId)
+              corrected++
+              checked++
+              continue
             }
           } else {
             ;({ date, offsetMin, lat, lng } = await readPhotoMeta(fullPath))
@@ -2089,7 +2147,8 @@ export async function enrichExifBackfill(
         }
         // Marked either way, so a file that genuinely has no EXIF is not
         // re-parsed on every launch for the rest of the library's life.
-        if (relabel) markRelabelledStmt.run(fullPath, rowVolumeId)
+        if (redate) markRedatedStmt.run(fullPath, rowVolumeId)
+        else if (relabel) markRelabelledStmt.run(fullPath, rowVolumeId)
         else markExifCheckedStmt.run(fullPath, rowVolumeId)
 
         checked++
@@ -2534,8 +2593,14 @@ export function getIndexedVolumes(): ReturnType<LibraryReads['volumes']> {
   return mainReads.volumes()
 }
 
-export function getLibrarySummary(q: LibraryQuery): ReturnType<LibraryReads['summary']> {
-  return db.transaction(() => mainReads.summary(q))()
+export function getLibrarySummary(
+  q: LibraryQuery,
+  anchor?: { path: string; volumeId: string | null } | null
+): ReturnType<LibraryReads['summary']> & { anchorIndex?: number } {
+  return db.transaction(() => {
+    const s = mainReads.summary(q)
+    return anchor ? { ...s, anchorIndex: mainReads.indexOf(q, anchor.path, anchor.volumeId) } : s
+  })()
 }
 
 /**
@@ -3062,6 +3127,13 @@ function runIncrementalSyncWorker(
  * nothing but "wait".
  */
 const liveScanProcesses = new Map<string, { kill: () => void }>()
+/** Settles when a drive's scan process has really exited - kill() only asks. */
+const scanExits = new Map<string, Promise<void>>()
+
+/** Until the scan process for this drive is gone, its open folder handles are too. */
+export function whenScanExited(drivePath: string): Promise<void> {
+  return scanExits.get(drivePath) ?? Promise.resolve()
+}
 
 /** Stops an in-flight scan of this drive. Rows already committed are kept -
  *  they are real files that were really found. Returns whether one was running. */
@@ -3089,6 +3161,11 @@ export function spawnScanUtilityProcess(
     console.log(`[spawnScanUtilityProcess] Spawning Electron utilityProcess for ${drivePath} (script: ${utilityScript}, volume: ${volumeId ?? 'unresolved'})`)
 
     const child = utilityProcess.fork(utilityScript, [drivePath, scanPath, dbPath, volumeId ?? ''])
+    const exitPromise = new Promise<void>((res) => child.once('exit', () => res()))
+    scanExits.set(drivePath, exitPromise)
+    void exitPromise.then(() => {
+      if (scanExits.get(drivePath) === exitPromise) scanExits.delete(drivePath)
+    })
     liveScanProcesses.set(drivePath, { kill: () => child.kill() })
     let finalCount = 0
     let settled = false
@@ -3381,6 +3458,8 @@ export function clearPathStateCache(): void {
 export async function checkPathAvailabilityAsync(
   filePath: string
 ): Promise<ReturnType<typeof checkPathAvailability>> {
+  // Answered without touching the drive (see checkPathAvailability).
+  if (isEjectBlocked(filePath) || isEjectBlocked(resolveStoredPath(filePath))) return checkPathAvailability(filePath)
   const readable = await fs.promises.access(resolveStoredPath(filePath), fs.constants.R_OK).then(
     () => true,
     () => false
@@ -3420,6 +3499,13 @@ export function checkPathAvailability(
         )?.volume_id ?? null)
 
   const resolved = resolveStoredPath(filePath)
+
+  // A drive being safely ejected is treated as already gone: nothing opens a
+  // file on it (any handle would veto the removal), and the answer is the
+  // recoverable "not connected", so no tile or record is marked missing.
+  if (isEjectBlocked(filePath) || isEjectBlocked(resolved)) {
+    return { status: 'drive-offline', volumeKnown: !!recorded, resolved }
+  }
 
   // A readable file means its drive is mounted; no need to stat the root.
   if (isLetterPath && !knownReadable && !isDriveMounted(letter)) {

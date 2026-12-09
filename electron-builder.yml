@@ -53,11 +53,19 @@ linux:
 appImage:
   artifactName: ${name}-${version}.${ext}
 npmRebuild: false
+# Package the Electron that npm installed (and the tests ran on) rather than a
+# second download. electron-builder 26.18 unzips its download into a .tmp
+# folder and renames it; on Windows a scanner holding default_app.asar made
+# that fail every time (EBUSY), with or without a fresh output folder.
+electronDist: node_modules/electron/dist
 afterPack: scripts/verify-pack.cjs
 # Updates come from GitHub Releases: every release must carry latest.yml and
 # the installer's .blockmap next to the installer, or installed copies cannot
 # see it. electron-updater reads the app-update.yml this generates.
+# The feed is the public NSBforever/DiskFrame-releases (installers and notes
+# only), so the source repository can be private. 1.5.0 and older read
+# NSBforever/DiskFrame, so release.yml also drafts each release there.
 publish:
   provider: github
   owner: NSBforever
-  repo: DiskFrame
+  repo: DiskFrame-releases

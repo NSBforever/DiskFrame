@@ -18,11 +18,16 @@ jobs:
     if: github.event_name == 'push'
     runs-on: windows-latest
     timeout-minutes: 45
+    # Read-only on purpose: npm ci runs the install scripts of every
+    # dependency, so nothing in this job may hold a token that can change
+    # releases. The publish job below creates the draft from the artifact.
     permissions:
-      contents: write # create the draft release
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
@@ -59,6 +64,8 @@ jobs:
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          # PostHog EU project key for opt-in analytics. Unset = analytics never sends.
+          DF_POSTHOG_KEY: ${{ secrets.DF_POSTHOG_KEY }}
           # Google Calendar's OAuth "Desktop app" client. Unset = the build shows
           # Calendar as not set up; nothing else changes.
           DF_GOOGLE_CLIENT_ID: ${{ secrets.DF_GOOGLE_CLIENT_ID }}
@@ -67,7 +74,7 @@ jobs:
       - name: Verify the release files
         run: node scripts/verify-release.cjs dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: diskframe-${{ github.ref_name }}
           path: |
@@ -77,7 +84,70 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Create the draft release
+  # The only job that can write releases. It installs no packages and runs no
+  # build: it takes the built files, checks them again, and creates the draft.
+  # The `release` environment is where a required reviewer can be added
+  # (Settings -> Environments) so a draft needs the owner's approval too.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write # create the draft release
+    steps:
+      # Only for the release notes and scripts/verify-release.cjs (Node built-ins only).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: diskframe-${{ github.ref_name }}
+          path: dist
+      - name: Verify the release files
+        run: node scripts/verify-release.cjs dist
+
+      # Installed copies refuse an update without DiskFrame's signature
+      # (src/main/updateSignature.ts). The key is a secret of the `release`
+      # environment, so only this job sees it. No key, or a key the app does
+      # not list, fails here rather than shipping an update nobody can install.
+      - name: Sign the update
+        env:
+          DF_UPDATE_SIGNING_KEY: ${{ secrets.DF_UPDATE_SIGNING_KEY }}
+        run: node scripts/sign-update.mts dist
+      - name: Verify the signed release files
+        run: |
+          node scripts/verify-release.cjs dist
+          node scripts/sign-update.mts dist --check
+
+      # Installed copies from 1.6.0 on update from the public releases repository
+      # (electron-builder.yml `publish`), so this source repository can be
+      # private. DF_RELEASES_TOKEN is a fine-grained token for that one
+      # repository (Contents: read and write), a secret of the `release`
+      # environment like the signing key.
+      - name: Create the draft release in the releases repository
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.DF_RELEASES_TOKEN }}
+          RELEASES_REPO: NSBforever/DiskFrame-releases
+        run: |
+          if [ -z "$GH_TOKEN" ]; then echo "::error::DF_RELEASES_TOKEN is not set in the release environment"; exit 1; fi
+          v="${GITHUB_REF_NAME#v}"
+          notes=(--generate-notes)
+          [ -f "docs/RELEASE_NOTES_$v.md" ] && notes=(--notes-file "docs/RELEASE_NOTES_$v.md")
+          # No --verify-tag: that repository has no source, so the tag is made there on publishing.
+          gh release create "$GITHUB_REF_NAME" --repo "$RELEASES_REPO" --draft --title "DiskFrame $v" "${notes[@]}" \
+            "dist/diskframe-$v-setup.exe" \
+            "dist/diskframe-$v-setup.exe.blockmap" \
+            "dist/latest.yml" \
+            "dist/diskframe $v.exe"
+
+      # 1.5.0 and older still read this repository. Publish this copy too while
+      # it is public, so they reach a version that reads the releases repository.
+      - name: Create the draft release here, for 1.5.0 and older
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -102,15 +172,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event.release.tag_name }}
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       - name: Download the published assets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download "${{ github.event.release.tag_name }}" --repo "$GITHUB_REPOSITORY" --dir published
+          # Through env, never ${{ }} inside the script: a tag name is text
+          # someone typed, and the shell must not parse it as code.
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir published
       - name: Verify what users will get
-        run: node scripts/verify-release.cjs published
+        run: |
+          node scripts/verify-release.cjs published
+          node scripts/sign-update.mts published --check

@@ -1,0 +1,341 @@
+/* Transfer progress: a dark glass dialog over the whole window. It stays dark
+   in the Light theme too, like the media stage, so the glass folders read the
+   same everywhere. Above toasts (10000) so nothing covers the result. */
+.xfer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10001;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(4, 4, 6, 0.74);
+  animation: xferFade 0.16s ease-out;
+}
+
+.xfer {
+  --xfer-fg: #f2f2f0;
+  --xfer-dim: #8e8e96;
+  --xfer-faint: #5c5c64;
+  --xfer-line: rgba(255, 255, 255, 0.08);
+  --xfer-accent: #e11d2e;
+  position: relative;
+  width: min(480px, 100%);
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  padding: 24px 24px 20px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 12px;
+  background: linear-gradient(
+    180deg,
+    rgba(34, 34, 40, 0.86) 0%,
+    rgba(16, 16, 20, 0.92) 55%,
+    rgba(11, 11, 14, 0.94) 100%
+  );
+  backdrop-filter: blur(28px) saturate(1.4);
+  -webkit-backdrop-filter: blur(28px) saturate(1.4);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 32px 80px -24px rgba(0, 0, 0, 0.85),
+    0 8px 24px rgba(0, 0, 0, 0.4);
+  color: var(--xfer-fg);
+  font-size: 13px;
+  line-height: 1.45;
+  text-transform: none;
+  letter-spacing: 0;
+  animation: xferRise 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+/* One soft light from above, nothing more. */
+.xfer::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 140px;
+  border-radius: 12px 12px 0 0;
+  background: radial-gradient(120% 100% at 50% 0%, rgba(255, 255, 255, 0.045), transparent 70%);
+  pointer-events: none;
+}
+
+.xfer-head {
+  position: relative;
+}
+.xfer-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--xfer-fg);
+}
+.xfer-detail {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--xfer-dim);
+  overflow-wrap: anywhere;
+}
+.is-failed .xfer-detail,
+.is-interrupted .xfer-detail {
+  color: #e9a0a6;
+}
+
+/* Source, path, destination. Fixed proportions so nothing shifts as numbers change. */
+.xfer-stage {
+  position: relative;
+  display: grid;
+  grid-template-columns: 124px 1fr 124px;
+  align-items: start;
+  gap: 4px;
+  margin: 20px 0 18px;
+}
+.xfer-end {
+  margin: 0;
+  min-width: 0;
+  text-align: center;
+}
+.glass-folder {
+  display: block;
+  width: 124px;
+  height: auto;
+  overflow: visible;
+}
+.xfer-end figcaption {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 6px;
+}
+.xfer-end-label {
+  font-size: 11px;
+  color: var(--xfer-faint);
+}
+.xfer-end-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--xfer-fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.xfer-path {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-top: -2px;
+  overflow: visible;
+}
+.xfer-path-lit {
+  opacity: 0.7;
+  transition: stroke-dasharray 0.3s ease-out;
+}
+.is-cancelled .xfer-path-lit,
+.is-failed .xfer-path-lit,
+.is-interrupted .xfer-path-lit {
+  stroke: #6a6a72;
+}
+
+.gf-sheet {
+  transform-box: fill-box;
+  transition:
+    opacity 0.4s ease,
+    transform 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.gf-sheet.is-empty {
+  opacity: 0;
+  transform: translateY(5px);
+}
+.gf-glow {
+  animation: xferFade 0.6s ease-out;
+}
+.gf-badge {
+  animation: xferFade 0.25s ease-out;
+}
+
+.xfer-figures {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.xfer-pct {
+  font-size: 34px;
+  font-weight: 300;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--xfer-fg);
+}
+.xfer-pct-sign {
+  margin-left: 2px;
+  font-size: 16px;
+  font-weight: 400;
+  color: var(--xfer-dim);
+}
+.xfer-count {
+  font-size: 12px;
+  color: var(--xfer-dim);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.xfer-count-bad {
+  color: #ff8a93;
+}
+
+.xfer-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.07);
+  box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.4);
+  overflow: hidden;
+}
+.xfer-bar-fill {
+  height: 100%;
+  border-radius: 3px;
+  background: linear-gradient(90deg, #a8101d, var(--xfer-accent));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  transform-origin: left center;
+  transition: transform 0.24s ease-out;
+}
+.is-cancelled .xfer-bar-fill,
+.is-failed .xfer-bar-fill,
+.is-interrupted .xfer-bar-fill {
+  background: linear-gradient(90deg, #4a4a52, #6a6a72);
+}
+
+.xfer-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 18px;
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--xfer-dim);
+}
+.xfer-file {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 11px;
+}
+.xfer-speed {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.xfer-failures {
+  margin: 12px 0 0;
+  padding: 8px 10px;
+  list-style: none;
+  border: 1px solid rgba(225, 29, 46, 0.22);
+  border-radius: 8px;
+  background: rgba(225, 29, 46, 0.06);
+  font-size: 12px;
+}
+.xfer-failures li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 2px 0;
+}
+.xfer-failures svg {
+  flex: none;
+  color: #ff6b76;
+}
+.xfer-failures-name {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.xfer-failures-why {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--xfer-dim);
+}
+.xfer-failures-more {
+  padding-left: 21px !important;
+  color: var(--xfer-dim);
+}
+
+.xfer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--xfer-line);
+}
+.xfer-note {
+  flex: 1;
+  font-size: 11.5px;
+  color: var(--xfer-faint);
+}
+.xfer-renamed {
+  margin: 12px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--xfer-dim);
+}
+/* Paused: the lit track and the bar hold still and dim, nothing travels. */
+.xfer.is-paused .xfer-path-lit,
+.xfer.is-paused .xfer-bar-fill {
+  opacity: 0.45;
+  transition: opacity 0.3s ease;
+}
+/* The dialog is dark in both themes, so its buttons are too. */
+.xfer .df-button {
+  min-width: 84px;
+  border-color: rgba(255, 255, 255, 0.14);
+  color: var(--xfer-fg);
+}
+.xfer .df-button-primary {
+  border-color: transparent;
+  background: var(--xfer-accent);
+  color: #fff;
+}
+.xfer .df-button-primary:hover {
+  background: #ec2b3c;
+}
+
+@keyframes xferFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes xferRise {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .xp-file {
+    display: none;
+  }
+  .xfer,
+  .xfer-backdrop,
+  .gf-glow,
+  .gf-badge {
+    animation: none;
+  }
+  .xfer-bar-fill,
+  .gf-sheet,
+  .xfer-path-lit {
+    transition: none;
+  }
+}

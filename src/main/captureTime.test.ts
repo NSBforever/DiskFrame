@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import sharp from 'sharp'
-import { parseExifOffset, wallAtOffset, fsEarliest } from './captureTime.ts'
+import { parseExifOffset, wallAtOffset, fsEarliest, videoCaptureTime } from './captureTime.ts'
 import { readPhotoMeta } from './photoGps.ts'
 
 test('EXIF offsets parse to minutes east of UTC', () => {
@@ -26,6 +26,74 @@ test('the filesystem date is the earlier of creation and modification', () => {
   assert.deepEqual(fsEarliest(t, t - 1000), { ms: t, source: 'mtime' }, 'within rounding slack')
   assert.deepEqual(fsEarliest(t, 0), { ms: t, source: 'mtime' }, 'no creation time')
   assert.deepEqual(fsEarliest(t, null), { ms: t, source: 'mtime' })
+})
+
+// Tag shapes copied from real files on the owner's drive (ffprobe -show_format).
+test('an iPhone video transferred to a PC is dated by its capture, not the transfer', () => {
+  // G:\Pondy\IMG_1204.mov: creation_time is when iOS transcoded it for the
+  // transfer (8 days after mtime); the photos either side were taken on the 20th.
+  const mtime = Date.parse('2026-11-20T20:03:27Z')
+  const t = videoCaptureTime(
+    {
+      creation_time: '2026-11-28T08:05:31.000000Z',
+      'com.apple.quicktime.creationdate': '2026-11-21T01:33:20+0530'
+    },
+    undefined,
+    mtime
+  )
+  assert.equal(t?.date.toISOString(), '2026-11-20T20:03:20.000Z')
+  assert.equal(t?.offsetMin, 330)
+})
+
+test('Apple creation dates parse with either offset spelling', () => {
+  const a = videoCaptureTime(
+    {
+      'com.apple.quicktime.creationdate': '2023-04-20T01:27:03-07:00',
+      creation_time: '2025-10-22T08:28:42.000000Z'
+    },
+    undefined,
+    null
+  )
+  assert.equal(a?.date.toISOString(), '2023-04-20T08:27:03.000Z')
+  assert.equal(a?.offsetMin, -420)
+  const z = videoCaptureTime(
+    { 'com.apple.quicktime.creationdate': '2023-04-20T08:27:03Z' },
+    undefined,
+    null
+  )
+  assert.equal(z?.date.toISOString(), '2023-04-20T08:27:03.000Z')
+  assert.equal(z?.offsetMin, null, 'Z says UTC, not where it was taken')
+})
+
+test('a video without the Apple tag still uses creation_time, format before stream', () => {
+  const t = videoCaptureTime(
+    { creation_time: '2024-06-14T09:23:29.000000Z' },
+    { creation_time: '2001-01-01T00:00:00Z' },
+    Date.parse('2024-06-14T09:30:00Z')
+  )
+  assert.equal(t?.date.toISOString(), '2024-06-14T09:23:29.000Z')
+  assert.equal(t?.offsetMin, null)
+  const s = videoCaptureTime({}, { creation_time: '2024-06-14T09:23:29Z' }, null)
+  assert.equal(s?.date.toISOString(), '2024-06-14T09:23:29.000Z')
+})
+
+test('a creation_time a day or more after the file was last written is not a capture time', () => {
+  const mtime = Date.parse('2026-11-20T20:03:27Z')
+  assert.equal(videoCaptureTime({ creation_time: '2026-11-28T08:05:31Z' }, undefined, mtime), null)
+  // A camera writing local wall time as UTC is hours out, not days: kept.
+  assert.ok(videoCaptureTime({ creation_time: '2026-11-21T01:33:27Z' }, undefined, mtime))
+})
+
+test('unusable video tags give no capture time', () => {
+  assert.equal(videoCaptureTime(undefined, undefined, null), null)
+  assert.equal(videoCaptureTime({ creation_time: 'garbage' }, undefined, null), null)
+  // A malformed Apple tag falls back to creation_time rather than failing.
+  const t = videoCaptureTime(
+    { 'com.apple.quicktime.creationdate': 'yesterday', creation_time: '2024-06-14T09:23:29Z' },
+    undefined,
+    null
+  )
+  assert.equal(t?.date.toISOString(), '2024-06-14T09:23:29.000Z')
 })
 
 async function jpegWithExif(exif: Record<string, string>): Promise<Buffer> {

@@ -63,6 +63,35 @@ export async function recycle(
   await sendToBin(filePath)
 }
 
+/**
+ * What happens to a file when it leaves DiskFrame's Trash by the user's own
+ * action (Empty Trash, Delete permanently): the Windows Recycle Bin, or gone
+ * for good. Settings > Deleting files. The unprompted 30-day auto-purge never
+ * asks for 'permanent' - it always recycles or leaves the file in Trash.
+ */
+export type DeleteMode = 'recycle' | 'permanent'
+
+/** A stored setting; only an exact 'permanent' opts out of the Recycle Bin. */
+export function parseDeleteMode(v: unknown): DeleteMode {
+  return v === 'permanent' ? 'permanent' : 'recycle'
+}
+
+/**
+ * Removes one file the way `mode` says. 'permanent' unlinks it, which also
+ * works on drives that have no Recycle Bin; it never removes a folder.
+ * 'recycle' is `recycle()` with all of its refusals.
+ */
+export async function removeFile(
+  filePath: string,
+  mode: DeleteMode,
+  types: Map<string, string> | null,
+  sendToBin: (p: string) => Promise<void>
+): Promise<void> {
+  if (mode !== 'permanent') return recycle(filePath, types, sendToBin)
+  if (!fs.existsSync(filePath)) return
+  await fs.promises.unlink(filePath)
+}
+
 let cached: { at: number; types: Promise<Map<string, string> | null> } | null = null
 
 /**

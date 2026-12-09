@@ -46,6 +46,9 @@
   align-items: flex-end;
   gap: 10px;
   padding-bottom: 10px;
+  /* Clear of the date scrubber (DateScrubber.css: a fixed 44px strip 6px from
+     the window edge), which otherwise sits on top of the Select button. */
+  padding-right: 40px;
   box-sizing: border-box;
 }
 .pg-header-title {
@@ -162,6 +165,10 @@
 .pg-placeholder.is-video {
   background: #1b1214;
   color: #e11d2e;
+}
+.pg-placeholder.is-audio {
+  background: #14121b;
+  color: #a78bfa;
 }
 .pg-placeholder.is-doc {
   background: #12181a;

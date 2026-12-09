@@ -17,12 +17,12 @@ test('the old boolean preference keeps its meaning', () => {
 })
 
 test('release notes open the release for that exact version, or the list', () => {
-  assert.equal(releaseUrl('1.2.0'), 'https://github.com/NSBforever/DiskFrame/releases/tag/v1.2.0')
-  assert.equal(releaseUrl('2.0.0-beta.1'), 'https://github.com/NSBforever/DiskFrame/releases/tag/v2.0.0-beta.1')
-  assert.equal(releaseUrl(undefined), 'https://github.com/NSBforever/DiskFrame/releases')
+  assert.equal(releaseUrl('1.2.0'), 'https://github.com/NSBforever/DiskFrame-releases/releases/tag/v1.2.0')
+  assert.equal(releaseUrl('2.0.0-beta.1'), 'https://github.com/NSBforever/DiskFrame-releases/releases/tag/v2.0.0-beta.1')
+  assert.equal(releaseUrl(undefined), 'https://github.com/NSBforever/DiskFrame-releases/releases')
   // Never a URL built from something that is not a version.
-  assert.equal(releaseUrl('../../evil'), 'https://github.com/NSBforever/DiskFrame/releases')
-  assert.equal(releaseUrl('1.2.0?x=1'), 'https://github.com/NSBforever/DiskFrame/releases')
+  assert.equal(releaseUrl('../../evil'), 'https://github.com/NSBforever/DiskFrame-releases/releases')
+  assert.equal(releaseUrl('1.2.0?x=1'), 'https://github.com/NSBforever/DiskFrame-releases/releases')
 })
 
 test('only things the user can act on are announced', () => {

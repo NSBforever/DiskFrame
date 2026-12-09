@@ -10,6 +10,7 @@ import {
   isIndexedPath
 } from './scanner'
 import { isWatchIgnoredPath, SNIFFED_VIDEO_EXTS } from './validation'
+import { isEjectBlocked } from './driveEnum'
 import { isIndexableMediaFile } from './mediaSniff'
 
 // How long a removed file's inode is remembered as a "possible move" before
@@ -104,6 +105,8 @@ export class WatcherManager {
   public watchDrive(drivePath: string): void {
     const driveKey = drivePath.slice(0, 2).toUpperCase()
     if (this.watchers.has(driveKey)) return
+    // A watch is an open handle on the drive, which would veto its safe removal.
+    if (isEjectBlocked(driveKey)) return
 
     // Only the drive currently being browsed is watched.
     for (const [key, watcher] of this.watchers.entries()) {
