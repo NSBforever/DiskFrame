@@ -180,6 +180,7 @@ import {
   PanelLeftClose,
   Maximize2,
   Minimize2,
+  Minus,
   Compass,
   LayoutGrid,
   Monitor,
@@ -190,28 +191,31 @@ import { SettingsCard, SettingRow, SettingsSwitch, SettingsSlider } from './comp
 import { mediaUrl } from '../../main/mediaUrl'
 
 /**
- * Enters or leaves the app's own full screen (F11 does the same). Always
- * labelled with what it will do, so leaving full screen is never a guess.
- * Separate from the viewer's full screen, which belongs to the viewer.
+ * The window's corner controls, in the familiar three dots: close, minimise,
+ * and the app's own full screen (F11 does the same). The glyphs show while the
+ * pointer is over the group; each button is labelled with what it will do, so
+ * leaving full screen is never a guess. Separate from the viewer's full screen,
+ * which belongs to the viewer.
  */
-function FullscreenToggle({ on, onToggle, floating }: { on: boolean; onToggle: () => void; floating?: boolean }): React.JSX.Element {
+function WindowControls({ on, onToggle, floating }: { on: boolean; onToggle: () => void; floating?: boolean }): React.JSX.Element {
   return (
-    <button
-      onClick={onToggle}
-      title={on ? 'Exit full screen (F11)' : 'Full screen (F11)'}
-      aria-label={on ? 'Exit full screen' : 'Enter full screen'}
-      className="df-fullscreen-toggle"
-      style={{
-        display: 'flex', alignItems: 'center', gap: '6px', height: '26px', padding: '0 10px',
-        background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: '4px',
-        cursor: 'pointer', color: 'var(--app-fg-dim, #8a8a8f)', fontSize: '10px', fontWeight: 700,
-        textTransform: 'uppercase', letterSpacing: '0.5px', whiteSpace: 'nowrap',
-        ...(floating ? { position: 'fixed', top: '14px', right: '18px', zIndex: 50 } : {})
-      }}
-    >
-      {on ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
-      {on ? 'Exit full screen' : 'Full screen'}
-    </button>
+    <div className={`df-window-controls${floating ? ' is-floating' : ''}`} role="group" aria-label="Window">
+      <button type="button" className="df-wc df-wc-close" title="Close DiskFrame" aria-label="Close DiskFrame" onClick={() => void window.api.closeWindow()}>
+        <X size={8} strokeWidth={3} aria-hidden />
+      </button>
+      <button type="button" className="df-wc df-wc-min" title="Minimize" aria-label="Minimize" onClick={() => void window.api.minimizeWindow()}>
+        <Minus size={8} strokeWidth={3} aria-hidden />
+      </button>
+      <button
+        type="button"
+        className="df-wc df-wc-full"
+        title={on ? 'Exit full screen (F11)' : 'Full screen (F11)'}
+        aria-label={on ? 'Exit full screen' : 'Enter full screen'}
+        onClick={onToggle}
+      >
+        {on ? <Minimize2 size={7} strokeWidth={3} aria-hidden /> : <Maximize2 size={7} strokeWidth={3} aria-hidden />}
+      </button>
+    </div>
   )
 }
 
@@ -3443,12 +3447,12 @@ export default function App(): React.JSX.Element {
                 </div>
               </div>
             )}
-            <FullscreenToggle on={appFullscreen} onToggle={toggleAppFullscreen} />
+            <WindowControls on={appFullscreen} onToggle={toggleAppFullscreen} />
           </div>
         )}
-        {/* The drive page has no top bar, so the toggle floats in the same corner. */}
+        {/* The drive page has no top bar, so the controls float in the same corner. */}
         {!selectedDrive && !lightbox && (
-          <FullscreenToggle on={appFullscreen} onToggle={toggleAppFullscreen} floating />
+          <WindowControls on={appFullscreen} onToggle={toggleAppFullscreen} floating />
         )}
 
         {/* Isolated Scroll Content Area */}

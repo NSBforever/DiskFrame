@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { HardDrive, Usb } from 'lucide-react'
 import { AllDrivesCard } from './AllDrives'
 import { EjectDialog, EjectIcon } from './EjectDrive'
@@ -88,6 +88,68 @@ function formatBytes(bytes: number): string {
   return gb.toFixed(1) + ' GB'
 }
 
+/**
+ * The homescreen title, in frosted glass that catches the light under the
+ * cursor. The pointer is read at most once a frame and written to CSS custom
+ * properties on the heading itself, so moving the mouse never re-renders React
+ * and nothing runs while the pointer is still (the slow drift is CSS). The
+ * letter shapes are drawn by the mask in DriveSelectGrid.css, which spells the
+ * same words: change both together.
+ */
+function GlassTitle(): React.JSX.Element {
+  const ref = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return undefined
+    let frame = 0
+    let x = 0
+    let y = 0
+    const paint = (): void => {
+      frame = 0
+      const r = el.getBoundingClientRect()
+      if (!r.width || !r.height) return
+      const fx = Math.min(1, Math.max(0, (x - r.left) / r.width))
+      const fy = Math.min(1, Math.max(0, (y - r.top) / r.height))
+      el.style.setProperty('--sx', `${(x - r.left).toFixed(1)}px`)
+      el.style.setProperty('--sy', `${(y - r.top).toFixed(1)}px`)
+      el.style.setProperty('--px', (fx * 2 - 1).toFixed(3))
+      el.style.setProperty('--py', (fy * 2 - 1).toFixed(3))
+      el.style.setProperty('--glow', '1')
+    }
+    const move = (e: PointerEvent): void => {
+      x = e.clientX
+      y = e.clientY
+      if (!frame) frame = requestAnimationFrame(paint)
+    }
+    const leave = (): void => {
+      if (frame) cancelAnimationFrame(frame)
+      frame = 0
+      // The light fades (CSS transition); the layers settle back to centre.
+      el.style.setProperty('--glow', '0')
+      el.style.setProperty('--px', '0')
+      el.style.setProperty('--py', '0')
+    }
+    el.addEventListener('pointermove', move)
+    el.addEventListener('pointerleave', leave)
+    return () => {
+      el.removeEventListener('pointermove', move)
+      el.removeEventListener('pointerleave', leave)
+      if (frame) cancelAnimationFrame(frame)
+    }
+  }, [])
+  return (
+    <h1 ref={ref} className="glass-title">
+      SELECT A DRIVE
+      <span className="glass-material" aria-hidden>
+        <i className="glass-field" />
+        <i className="glass-flutes" />
+        <i className="glass-band" />
+        <i className="glass-spec" />
+      </span>
+    </h1>
+  )
+}
+
 export default function DriveSelectGrid({ onSelectDrive, onSelectAll, drives: propDrives }: DriveSelectGridProps) {
   // Seeded from the list the app already holds (returning from a drive), then
   // kept current by every 'drives-updated'. Each entry carries its own indexed
@@ -139,13 +201,11 @@ export default function DriveSelectGrid({ onSelectDrive, onSelectAll, drives: pr
 
   return (
     <div className="drive-grid-container">
-      <div style={{ textAlign: 'center', marginBottom: '32px' }}>
-        <h1 style={{ fontSize: '20px', fontWeight: 800, color: '#ffffff', letterSpacing: '2px', textTransform: 'uppercase', margin: 0 }}>
-          SELECT A DRIVE
-        </h1>
-        <div style={{ fontSize: '11px', color: 'var(--app-fg-dim, #8a8a8f)', marginTop: '6px', textTransform: 'uppercase', letterSpacing: '1px', fontWeight: 600 }}>
+      <div className="glass-title-wrap">
+        <div style={{ fontSize: '11px', color: 'var(--app-fg-dim, #8a8a8f)', textTransform: 'uppercase', letterSpacing: '1px', fontWeight: 600 }}>
           {received ? 'Choose a storage volume to scan and organize media files' : 'Looking for drives…'}
         </div>
+        <GlassTitle />
       </div>
       {/* The drives keep the exact place they had before All Drives moved: the
           page centres this block on the drive row alone, and All Drives hangs
