@@ -42,6 +42,27 @@ const api = {
   restoreFiles: (refs: unknown[]) => ipcRenderer.invoke('restore-files', refs),
   deleteFilesPermanently: (refs: unknown[]) => ipcRenderer.invoke('delete-files-permanently', refs),
   emptyTrash: (drive: string) => ipcRenderer.invoke('empty-trash', drive),
+  /** Exact duplicates among the drive's (or All Drives') indexed files. */
+  findDuplicates: (drive: string) => ipcRenderer.invoke('find-duplicates', drive),
+  cancelDuplicates: () => ipcRenderer.invoke('cancel-duplicates'),
+  onDuplicatesProgress: (cb: (p: { done: number; total: number; bytes: number }) => void) => {
+    const listener = (_e: unknown, p: { done: number; total: number; bytes: number }): void => cb(p)
+    ipcRenderer.on('duplicates-progress', listener)
+    return () => {
+      ipcRenderer.removeListener('duplicates-progress', listener)
+    }
+  },
+  /** Disk usage: walks the whole drive (sizes only), then serves slices of the tree. */
+  diskUsageScan: (drive: string) => ipcRenderer.invoke('disk-usage-scan', drive),
+  diskUsageView: (drive: string, path: string[]) => ipcRenderer.invoke('disk-usage-view', drive, path),
+  cancelDiskUsage: () => ipcRenderer.invoke('cancel-disk-usage'),
+  onDiskUsageProgress: (cb: (p: { files: number; bytes: number; dir: string; used: number }) => void) => {
+    const listener = (_e: unknown, p: { files: number; bytes: number; dir: string; used: number }): void => cb(p)
+    ipcRenderer.on('disk-usage-progress', listener)
+    return () => {
+      ipcRenderer.removeListener('disk-usage-progress', listener)
+    }
+  },
   onDriveOpened: (
     cb: (d: { drive: string; indexed: number; needsInitialScan: boolean; identityUnresolved: boolean }) => void
   ) => {
@@ -54,6 +75,7 @@ const api = {
   getFiles: (p: string) => ipcRenderer.send('get-files', p),
   /** Group counts + total for a query. Small: one row per group, no file rows. */
   librarySummary: (query: unknown, anchor?: unknown) => ipcRenderer.invoke('library-summary', query, anchor),
+  libraryFolders: (query: unknown) => ipcRenderer.invoke('library-folders', query),
   listUnresolvedRoots: (drive: string) => ipcRenderer.invoke('list-unresolved-roots', drive),
   locateFolder: (root: string) => ipcRenderer.invoke('locate-folder', { root }),
   applyFolderMapping: (root: string, target: string) =>

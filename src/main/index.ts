@@ -1,5 +1,6 @@
 import { app, shell, BrowserWindow, ipcMain, protocol, crashReporter, Menu, dialog, powerMonitor, nativeImage, net } from 'electron'
 import { join, basename, extname } from 'path'
+import { Worker } from 'worker_threads'
 import { spawn, execFile } from 'child_process'
 import * as fs from 'fs'
 import { fileResponse } from './mediaRange'
@@ -69,6 +70,7 @@ import {
   SAMPLE_DRIVE_KEY,
   getLibrarySummary,
   getLibraryPage,
+  getFolderChildren,
   MAX_PAGE_SIZE,
   purgeGeneratedAssetRows,
   clearThumbSentinels,
@@ -106,9 +108,13 @@ import {
   setDiscoveryPrefs,
   getIndexedVolumes,
   catalogueDb,
-  catalogueDbPath
+  catalogueDbPath,
+  filesByIdGroups,
+  saveFileHashes
 } from './scanner'
 import type { LibraryQuery } from './libraryQuery'
+import type { DuResult } from './diskUsage'
+import { duView, findNode } from './treemap'
 import { getMapClusters, getCatalogueVersion } from './scanner'
 
 import {
@@ -1569,7 +1575,8 @@ app.whenReady().then(() => {
         groupBy: (GROUP_BYS as readonly string[]).includes(String(q.groupBy)) ? (q.groupBy as LibraryQuery['groupBy']) : 'day',
         order: q.order === 'reverse' ? 'reverse' : 'default',
         sort: (SORT_KEYS as readonly string[]).includes(String(q.sort)) ? (q.sort as LibraryQuery['sort']) : 'date',
-        bbox: normalizeBounds((q as { bbox?: unknown }).bbox)
+        bbox: normalizeBounds((q as { bbox?: unknown }).bbox),
+        folder: normalizeFolder(q.folder)
       }
     }
     const drive = q.drive === SAMPLE_DRIVE_KEY ? SAMPLE_DRIVE_KEY : normalizeDrive(q.drive)
@@ -1586,8 +1593,16 @@ app.whenReady().then(() => {
       groupBy: (GROUP_BYS as readonly string[]).includes(String(q.groupBy)) ? (q.groupBy as LibraryQuery['groupBy']) : 'day',
       order: q.order === 'reverse' ? 'reverse' : 'default',
       sort: (SORT_KEYS as readonly string[]).includes(String(q.sort)) ? (q.sort as LibraryQuery['sort']) : 'date',
-      bbox: normalizeBounds((q as { bbox?: unknown }).bbox)
+      bbox: normalizeBounds((q as { bbox?: unknown }).bbox),
+      folder: normalizeFolder(q.folder)
     }
+  }
+
+  /** A folder prefix ("C:\Pictures\") or nothing. Only ever a bound SQL parameter. */
+  function normalizeFolder(raw: unknown): string | null {
+    return typeof raw === 'string' && raw.length <= 4096 && /^[A-Za-z]:\\/.test(raw) && raw.endsWith('\\')
+      ? raw
+      : null
   }
 
   /** Four finite edges or nothing - a half-specified box must not widen a query. */
@@ -1621,6 +1636,16 @@ app.whenReady().then(() => {
     const res = await readLibrary(catalogueDbPath, { kind: 'summary', query: q, anchor }, () => getLibrarySummary(q, anchor))
     diag('library', `summary ${q.drive}/${q.nav}/${q.groupBy}: ${res.total} files in ${res.groups.length} groups (${Date.now() - t0}ms)`)
     return res
+  })
+
+  // Folder view: one folder's subfolders, read on the library worker.
+  ipcMain.handle('library-folders', async (_event, raw) => {
+    const q = await normalizeQuery(raw)
+    if (!q) return []
+    const t0 = Date.now()
+    const rows = await readLibrary(catalogueDbPath, { kind: 'folderChildren', query: q }, () => getFolderChildren(q))
+    diag('library', `folders ${q.folder ?? q.drive}: ${rows.length} entries (${Date.now() - t0}ms)`)
+    return rows
   })
 
   ipcMain.handle('library-map-clusters', async (_event, raw) => {
@@ -1828,6 +1853,93 @@ app.whenReady().then(() => {
   ipcMain.handle('get-trash-count', async (_event, drivePath: unknown) =>
     (await volumesFor(drivePath)).reduce((n, v) => n + getTrashCount(v), 0)
   )
+
+  // ── DUPLICATES ── (duplicatesWorker.ts; one search at a time, a new one replaces it)
+  let duplicatesWorker: Worker | null = null
+  ipcMain.handle('find-duplicates', async (event, drivePath: unknown) => {
+    void duplicatesWorker?.terminate()
+    const letters: Record<string, string> = {}
+    for (const v of await volumesFor(drivePath)) {
+      const l = mountedLetterOf(v)
+      if (l) letters[v] = l
+    }
+    const w = new Worker(join(__dirname, 'duplicatesWorker.js'), { workerData: { dbPath: catalogueDbPath, letters } })
+    duplicatesWorker = w
+    return new Promise((resolve) => {
+      w.on('message', (m: { type: string; groups?: number[][]; hashes?: [number, string][]; message?: string }) => {
+        if (m.type === 'progress') {
+          if (!event.sender.isDestroyed()) event.sender.send('duplicates-progress', m)
+        } else if (m.type === 'done') {
+          saveFileHashes(m.hashes ?? [])
+          resolve({ groups: filesByIdGroups(m.groups ?? []) })
+          void w.terminate()
+        } else if (m.type === 'error') {
+          diag('duplicates', `search failed: ${m.message}`)
+          resolve({ error: m.message })
+        }
+      })
+      w.on('error', (e) => resolve({ error: e.message }))
+      // Terminated before 'done': the user cancelled or a new search replaced this one.
+      w.on('exit', () => {
+        if (duplicatesWorker === w) duplicatesWorker = null
+        resolve({ cancelled: true })
+      })
+    })
+  })
+  ipcMain.handle('cancel-duplicates', () => {
+    void duplicatesWorker?.terminate()
+    return true
+  })
+
+  // ── DISK USAGE ── (diskUsageWorker.ts; one walk at a time. Only the latest
+  // drive's tree is kept, in memory, so revisiting the page is instant.)
+  let diskUsageWorker: Worker | null = null
+  let diskUsage: (DuResult & { drive: string; at: number }) | null = null
+  ipcMain.handle('disk-usage-scan', async (event, raw: unknown) => {
+    const drive = normalizeDrive(raw)
+    if (!drive) return { error: 'Pick a drive first.' }
+    void diskUsageWorker?.terminate()
+    const started = Date.now()
+    const w = new Worker(join(__dirname, 'diskUsageWorker.js'), { workerData: { root: `${drive}\\` } })
+    diskUsageWorker = w
+    return new Promise((resolve) => {
+      w.on('message', (m: { type: string; message?: string } & Partial<DuResult>) => {
+        if (m.type === 'progress') {
+          if (!event.sender.isDestroyed()) event.sender.send('disk-usage-progress', m)
+        } else if (m.type === 'done' && m.tree) {
+          diskUsage = { tree: m.tree, files: m.files ?? 0, denied: m.denied ?? 0, capacity: m.capacity, free: m.free, drive, at: Date.now() }
+          diag('disk-usage', `${drive} ${diskUsage.files} files, ${diskUsage.denied} folders unreadable, ${Date.now() - started} ms`)
+          resolve({ ok: true })
+          void w.terminate()
+        } else if (m.type === 'error') {
+          diag('disk-usage', `walk failed: ${m.message}`)
+          resolve({ error: m.message })
+        }
+      })
+      w.on('error', (e) => resolve({ error: e.message }))
+      // Terminated before 'done': the user cancelled or a new walk replaced this one.
+      w.on('exit', () => {
+        if (diskUsageWorker === w) diskUsageWorker = null
+        resolve({ cancelled: true })
+      })
+    })
+  })
+  ipcMain.handle('disk-usage-view', (_event, raw: unknown, rawPath: unknown) => {
+    const drive = normalizeDrive(raw)
+    const r = diskUsage
+    if (!drive || !r || r.drive !== drive) return null
+    const path =
+      Array.isArray(rawPath) && rawPath.length <= 256 && rawPath.every((s) => typeof s === 'string')
+        ? (rawPath as string[])
+        : []
+    const node = findNode(r.tree, path)
+    if (!node) return null
+    return { node: duView(node, 4), path, total: r.tree.size, files: r.files, denied: r.denied, capacity: r.capacity, free: r.free, at: r.at }
+  })
+  ipcMain.handle('cancel-disk-usage', () => {
+    void diskUsageWorker?.terminate()
+    return true
+  })
 
   // ── SKIP CONFIRM PREF ──
   ipcMain.handle('get-skip-confirm', () => getSkipConfirm())

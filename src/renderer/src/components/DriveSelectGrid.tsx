@@ -3,6 +3,7 @@ import { HardDrive, Usb } from 'lucide-react'
 import { AllDrivesCard } from './AllDrives'
 import { EjectDialog, EjectIcon } from './EjectDrive'
 import { ejectedToast } from '../../../main/ejectPolicy'
+import { driveDisplayName } from '../../../main/driveName'
 import './DriveSelectGrid.css'
 
 export interface Drive {
@@ -51,28 +52,18 @@ function mapRawDrive(d: any): Drive {
     d.connectionType === 'internal' || d.connectionType === 'external' ? d.connectionType : 'unknown'
 
   const cleanLetter = nameUpper.endsWith('\\') ? nameUpper.slice(0, -1) : nameUpper
-
-  // Clean any existing trailing drive letter brackets e.g. "(C:)" or "(C:) (C:)"
-  let baseName = rawLabel.endsWith('\\') ? rawLabel.slice(0, -1) : rawLabel
-  baseName = baseName.replace(/(\s*\([A-Z]:\))+$/gi, '').trim()
-
-  let displayLabel = ''
-  if (!baseName || baseName === cleanLetter || baseName.length <= 3) {
-    displayLabel = `Local Disk (${cleanLetter})`
-  } else {
-    displayLabel = `${baseName} (${cleanLetter})`
-  }
+  const model = typeof d.model === 'string' && d.model ? d.model : null
 
   const media: Drive['media'] =
     d.mediaType === 'ssd' || d.mediaType === 'hdd' ? d.mediaType : 'unknown'
 
   return {
     id: d.name,
-    label: displayLabel,
+    label: driveDisplayName(rawLabel, model, cleanLetter),
     letter: cleanLetter,
     type: driveType,
     media,
-    model: typeof d.model === 'string' && d.model ? d.model : null,
+    model,
     totalBytes,
     freeBytes,
     identityUnverified: d.identityUnverified === true,

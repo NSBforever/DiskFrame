@@ -5,6 +5,7 @@ import type { DiscoveryPrefs } from '../main/discovery'
 import type { DriveScope } from '../main/driveScope'
 import type { PublishedRelease } from '../main/releaseHistory'
 import type { FEATURES } from '../main/analytics'
+import type { DuNode } from '../main/treemap'
 
 type Feature = (typeof FEATURES)[number]
 interface PrivacyState {
@@ -84,6 +85,8 @@ type LibraryQueryLike = {
   sort?: string
   /** Optional geographic box, used by the map and the place panel. */
   bbox?: { minLat: number; maxLat: number; minLng: number; maxLng: number } | null
+  /** Folder view: only files under this folder. */
+  folder?: string | null
 }
 
 declare global {
@@ -123,6 +126,28 @@ declare global {
        *  Settings > Deleting files says so (see recycleBin.ts). */
       deleteFilesPermanently: (refs: unknown[]) => Promise<{ success?: string[]; failed?: string[] }>
       emptyTrash: (drivePath: string) => Promise<{ success: boolean; count: number; left: number }>
+      /** Groups of byte-identical files (ScannedFile rows), or why there are none. */
+      findDuplicates: (drivePath: string) => Promise<{ groups?: any[][]; error?: string; cancelled?: boolean }>
+      cancelDuplicates: () => Promise<boolean>
+      onDuplicatesProgress: (cb: (p: { done: number; total: number; bytes: number }) => void) => () => void
+      diskUsageScan: (drivePath: string) => Promise<{ ok?: boolean; error?: string; cancelled?: boolean }>
+      /** A slice of the last walk of this drive at `path`, or null (no walk, or the folder is gone). */
+      diskUsageView: (
+        drivePath: string,
+        path: string[]
+      ) => Promise<{
+        node: DuNode
+        path: string[]
+        /** Bytes the whole walk found on the drive. */
+        total: number
+        files: number
+        denied: number
+        capacity?: number
+        free?: number
+        at: number
+      } | null>
+      cancelDiskUsage: () => Promise<boolean>
+      onDiskUsageProgress: (cb: (p: { files: number; bytes: number; dir: string; used: number }) => void) => () => void
       onDriveOpened: (
         callback: (data: {
           drive: string
@@ -132,6 +157,8 @@ declare global {
         }) => void
       ) => () => void
       getFiles: (drivePath: string) => void
+      /** Folder view: subfolders one level below query.folder (see libraryQuery.FolderChild). */
+      libraryFolders: (query: LibraryQueryLike) => Promise<import('../main/libraryQuery').FolderChild[]>
       librarySummary: (
         query: LibraryQueryLike,
         /** A file to locate in the result (see galleryAnchor.ts). */

@@ -49,7 +49,9 @@ export default defineConfig(({ command }) => ({
           reconcileWorker: resolve('src/main/reconcileWorker.ts'),
           heicWorker: resolve('src/main/heicWorker.ts'),
           libraryWorker: resolve('src/main/libraryWorker.ts'),
-          ffmpegWorker: resolve('src/main/ffmpegWorker.ts')
+          ffmpegWorker: resolve('src/main/ffmpegWorker.ts'),
+          duplicatesWorker: resolve('src/main/duplicatesWorker.ts'),
+          diskUsageWorker: resolve('src/main/diskUsageWorker.ts')
         }
       }
     }

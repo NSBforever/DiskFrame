@@ -1010,6 +1010,20 @@ export function getTrashedFiles(volumeId: string | null): ScannedFile[] {
     .all(volumeId) as ScannedFile[]
 }
 
+/** Duplicates: the live rows of each group of ids, in id order; groups left with one row are dropped. */
+export function filesByIdGroups(groups: number[][]): ScannedFile[][] {
+  const stmt = db.prepare('SELECT * FROM files WHERE trashed_at IS NULL AND id IN (SELECT value FROM json_each(?)) ORDER BY id')
+  return groups.map((g) => stmt.all(JSON.stringify(g)) as ScannedFile[]).filter((g) => g.length > 1)
+}
+
+/** Duplicates: stores whole-file hashes (duplicates.ts cacheValue) so the next search skips those files. */
+export function saveFileHashes(hashes: [number, string][]): void {
+  const stmt = db.prepare('UPDATE files SET hash = ? WHERE id = ?')
+  db.transaction(() => {
+    for (const [id, value] of hashes) stmt.run(value, id)
+  })()
+}
+
 export function getTrashCount(volumeId: string | null): number {
   if (!volumeId) return 0
   const row = db
@@ -2618,6 +2632,11 @@ export function getLibrarySummary(
  */
 export function getCatalogueVersion(): string {
   return mainReads.version()
+}
+
+/** Main-thread fallback for the worker's folder view read. */
+export function getFolderChildren(q: LibraryQuery): ReturnType<LibraryReads['folderChildren']> {
+  return mainReads.folderChildren(q)
 }
 
 /** One page and the version it was read at, from the same snapshot. */

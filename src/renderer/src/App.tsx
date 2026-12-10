@@ -119,6 +119,9 @@ import { AddToCollectionDialog, EventsSection } from './components/Events'
 import { DriveScopeChip } from './components/AllDrives'
 import { ALL_DRIVES_KEY as ALL_DRIVES } from '../../main/libraryQuery'
 import AboutConnect, { SupportCard } from './components/AboutConnect'
+import DuplicatesPage from './components/Duplicates'
+import DiskUsagePage from './components/DiskUsage'
+import FoldersPage from './components/Folders'
 import GlassSelect from './components/GlassSelect'
 import { UpdateNotice, UpdateSettings } from './components/Updates'
 import { PrivacySettings, StartupSheets } from './components/ReleaseAndPrivacy'
@@ -185,7 +188,8 @@ import {
   LayoutGrid,
   Monitor,
   CirclePlay,
-  Search as SearchIcon
+  Search as SearchIcon,
+  ChartPie
 } from 'lucide-react'
 import { SettingsCard, SettingRow, SettingsSwitch, SettingsSlider } from './components/SettingsCard'
 import { mediaUrl } from '../../main/mediaUrl'
@@ -232,6 +236,8 @@ export interface ScannedFile {
   name: string
   ext: string
   size: number
+  /** Modified time (ms) when last indexed; rows from SELECT * carry it. */
+  mtime?: number | null
   date: string
   year: string
   month: string
@@ -675,6 +681,8 @@ const MainContentArea: React.FC<{
   onHoverPreviewsChange: (enabled: boolean) => void
   deleteMode: 'recycle' | 'permanent'
   onDeleteModeChange: (mode: 'recycle' | 'permanent') => void
+  /** Duplicates: sends these files to DiskFrame Trash, the same way the gallery does. */
+  onTrashFiles: (files: ScannedFile[]) => Promise<void>
   aiSearchButtonEnabled: boolean
   onAiSearchButtonChange: (enabled: boolean) => void
   startFullscreen: boolean
@@ -749,6 +757,7 @@ const MainContentArea: React.FC<{
   onHoverPreviewsChange,
   deleteMode,
   onDeleteModeChange,
+  onTrashFiles,
   aiSearchButtonEnabled,
   onAiSearchButtonChange,
   startFullscreen,
@@ -1272,6 +1281,32 @@ const MainContentArea: React.FC<{
       />
     )
   }
+
+  // Duplicates: a page of its own, like Events. Its tiles are the gallery's, so
+  // a copy opens, favourites and right-clicks exactly as it does there.
+  if (activeNav === 'duplicates' && selectedDrive) {
+    return (
+      <DuplicatesPage
+        drive={selectedDrive}
+        onTrash={onTrashFiles}
+        renderTile={(f: ScannedFile, list: ScannedFile[], size: number) => (
+          <FileTile
+            file={f}
+            thumbKey={f.thumb}
+            onOpen={(file, e) => handleTileOpen(file, list, e)}
+            onFav={handleFav}
+            isFav={favourites.has(f.path)}
+            isSelected={false}
+            onSelect={() => {}}
+            onContextMenu={(file, e) => handleTileContextMenu(file, list, e)}
+            tileSize={size}
+          />
+        )}
+      />
+    )
+  }
+
+  if (activeNav === 'diskusage' && selectedDrive) return <DiskUsagePage drive={selectedDrive} />
 
   if (activeNav === 'map') {
     return (
@@ -1822,6 +1857,9 @@ export default function App(): React.JSX.Element {
   const lightboxRef = useRef<typeof lightbox>(null)
   lightboxRef.current = lightbox
   const [activeView, setActiveView] = useState('Grid')
+  // All Files' folder view: the folder being browsed (null = the drive's root).
+  // In Grid/Timeline it limits the gallery to that folder.
+  const [browseFolder, setBrowseFolder] = useState<string | null>(null)
 
   // Both of these are user preferences, so they outlive the window. Same
   // localStorage the theme uses - no round trip to the main process for a
@@ -1851,7 +1889,14 @@ export default function App(): React.JSX.Element {
   // query nor loses which filter the user was browsing.
   const [galleryNav, setGalleryNav] = useState('all')
   useEffect(() => {
-    if (activeNav !== 'settings' && activeNav !== 'map' && activeNav !== 'events') setGalleryNav(activeNav)
+    if (
+      activeNav !== 'settings' &&
+      activeNav !== 'map' &&
+      activeNav !== 'events' &&
+      activeNav !== 'duplicates' &&
+      activeNav !== 'diskusage'
+    )
+      setGalleryNav(activeNav)
   }, [activeNav])
   const [hoverPreviewsEnabled, setHoverPreviewsEnabled] = useState(
     () => localStorage.getItem('diskframe-hover-previews') !== 'off'
@@ -2498,10 +2543,25 @@ export default function App(): React.JSX.Element {
   const libraryQuery = useMemo<LibraryQuery | null>(
     () =>
       selectedDrive
-        ? { drive: selectedDrive, nav: galleryNav, search: searchQuery, groupBy, order: viewOrder, sort: sortKey }
+        ? {
+            drive: selectedDrive,
+            nav: galleryNav,
+            search: searchQuery,
+            groupBy,
+            order: viewOrder,
+            sort: sortKey,
+            folder: galleryNav === 'all' ? browseFolder : null
+          }
         : null,
-    [selectedDrive, galleryNav, searchQuery, groupBy, viewOrder, sortKey]
+    [selectedDrive, galleryNav, searchQuery, groupBy, viewOrder, sortKey, browseFolder]
   )
+  // A folder belongs to the drive it was found on.
+  useEffect(() => setBrowseFolder(null), [selectedDrive])
+  // Folders is a view of All Files only.
+  const showFolders = activeView === 'Folders' && activeNav === 'all'
+  useEffect(() => {
+    if (activeView === 'Folders' && activeNav !== 'all') setActiveView('Grid')
+  }, [activeView, activeNav])
   const library = useLibrary(libraryQuery, anchorRef)
   // Derived, not a second source of truth. It used to be its own state, set
   // when the full-catalogue payload landed - so it said "ready" based on one
@@ -2639,7 +2699,12 @@ export default function App(): React.JSX.Element {
   // Settings is its own page: grouping, sorting, the view tabs, gallery
   // search, Index Folder, the date ruler, the action circle and the
   // gallery footer all belong to the library, not to it.
-  const isGalleryPage = activeNav !== 'settings' && activeNav !== 'map' && activeNav !== 'events'
+  const isGalleryPage =
+    activeNav !== 'settings' &&
+    activeNav !== 'map' &&
+    activeNav !== 'events' &&
+    activeNav !== 'duplicates' &&
+    activeNav !== 'diskusage'
   const formatGroupKey = useMemo(() => makeGroupFormatter(groupBy), [groupBy])
   patchLibraryThumbRef.current = library.patchThumb
 
@@ -2679,6 +2744,8 @@ export default function App(): React.JSX.Element {
       { id: 'map', label: 'Map', icon: <MapIcon size={18} />, isActive: activeNav === 'map', onClick: () => setActiveNav('map') },
       { id: 'events', label: 'Events', icon: <Compass size={18} />, isActive: activeNav === 'events', onClick: () => setActiveNav('events') },
       { id: 'favourites', label: 'Favourites', icon: <Star size={18} />, isActive: activeNav === 'favourites', badge: favCount, onClick: () => setActiveNav('favourites') },
+      { id: 'duplicates', label: 'Duplicates', icon: <Copy size={18} />, isActive: activeNav === 'duplicates', onClick: () => setActiveNav('duplicates') },
+      { id: 'diskusage', label: 'Disk usage', icon: <ChartPie size={18} />, isActive: activeNav === 'diskusage', onClick: () => setActiveNav('diskusage') },
       { id: 'trash', label: 'Trash', icon: <Trash2 size={18} />, isActive: activeNav === 'trash', badge: trashCount, onClick: () => setActiveNav('trash') },
       { id: 'settings', label: 'Settings', icon: <Settings size={18} />, isActive: activeNav === 'settings', onClick: () => setActiveNav('settings') }
     ],
@@ -2955,6 +3022,11 @@ export default function App(): React.JSX.Element {
   // The viewer's trash button.
   const handleFileDeleted = useCallback(
     (file: ScannedFile): void => void trashFiles([{ path: file.path, volumeId: file.volume_id }]),
+    [trashFiles]
+  )
+  // Duplicates' "Move to Trash".
+  const trashDuplicateFiles = useCallback(
+    (files: ScannedFile[]): Promise<void> => trashFiles(files.map((f) => ({ path: f.path, volumeId: f.volume_id }))),
     [trashFiles]
   )
 
@@ -3238,6 +3310,8 @@ export default function App(): React.JSX.Element {
               { id: 'places', label: 'Places Map', icon: <MapIcon size={14} /> },
               { id: 'events', label: 'Events', icon: <Compass size={14} /> },
               { id: 'favourites', label: 'Favourites', icon: <Star size={14} /> },
+              { id: 'duplicates', label: 'Duplicates', icon: <Copy size={14} /> },
+              { id: 'diskusage', label: 'Disk usage', icon: <ChartPie size={14} /> },
               { id: 'trash', label: 'Trash', icon: <Trash2 size={14} /> },
               { id: 'settings', label: 'Settings', icon: <Settings size={14} /> }
             ].map(item => (
@@ -3309,7 +3383,7 @@ export default function App(): React.JSX.Element {
                 >
                   <ArrowLeft size={12} color="#e11d2e" />
                   <span>
-                    <span style={{ color: '#ffffff' }}>{selectedDrive === ALL_DRIVES ? 'All Drives' : selectedDrive}</span> · <span style={{ color: '#e11d2e' }}>{activeNav}</span>
+                    <span style={{ color: '#ffffff' }}>{selectedDrive === ALL_DRIVES ? 'All Drives' : selectedDrive}</span> · <span style={{ color: '#e11d2e' }}>{activeNav === 'diskusage' ? 'disk usage' : activeNav}</span>
                   </span>
                 </div>
               ) : (
@@ -3438,11 +3512,24 @@ export default function App(): React.JSX.Element {
               />
             )}
 
+            {/* The folder the gallery is limited to: its name opens it among its folders. */}
+            {activeNav === 'all' && browseFolder && !showFolders && (
+              <div className="fold-chip">
+                <button type="button" onClick={() => setActiveView('Folders')} title={browseFolder}>
+                  <FolderOpen size={13} aria-hidden="true" />
+                  {browseFolder.slice(0, -1).split('\\').pop()}
+                </button>
+                <button type="button" aria-label="Show every folder" title="Show every folder" onClick={() => setBrowseFolder(null)}>
+                  <X size={13} aria-hidden="true" />
+                </button>
+              </div>
+            )}
+
             {/* Views selector tab */}
             {isGalleryPage && activeNav !== 'trash' && (
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                 <div style={{ display: 'flex', gap: '2px', background: 'var(--app-surface, var(--app-surface, #111113))', borderRadius: '4px', padding: '2px', border: '1px solid rgba(255,255,255,0.04)' }}>
-                  {['Grid', 'Timeline', 'Years'].map(v => (
+                  {(activeNav === 'all' ? ['Grid', 'Timeline', 'Years', 'Folders'] : ['Grid', 'Timeline', 'Years']).map(v => (
                     <div key={v} onClick={() => setActiveView(v)} style={{ padding: '3px 10px', borderRadius: '3px', cursor: 'pointer', fontSize: '10px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px', background: activeView === v ? '#1e1e24' : 'transparent', color: activeView === v ? '#ffffff' : 'var(--app-fg-dim, #8a8a8f)', transition: 'all 0.15s ease' }}>{v}</div>
                   ))}
                 </div>
@@ -3457,6 +3544,17 @@ export default function App(): React.JSX.Element {
         )}
 
         {/* Isolated Scroll Content Area */}
+        {showFolders && libraryQuery ? (
+          <FoldersPage
+            query={libraryQuery}
+            folder={browseFolder}
+            onBrowse={setBrowseFolder}
+            onShowFiles={(f) => {
+              setBrowseFolder(f)
+              setActiveView('Grid')
+            }}
+          />
+        ) : (
         <MainContentArea
           favRecords={favRecords}
           activeNav={activeNav}
@@ -3511,6 +3609,7 @@ export default function App(): React.JSX.Element {
           onHoverPreviewsChange={handleHoverPreviewsChange}
           deleteMode={deleteMode}
           onDeleteModeChange={handleDeleteModeChange}
+          onTrashFiles={trashDuplicateFiles}
           aiSearchButtonEnabled={aiSearchButtonEnabled}
           onAiSearchButtonChange={handleAiSearchButtonChange}
           startFullscreen={startFullscreen}
@@ -3524,6 +3623,7 @@ export default function App(): React.JSX.Element {
           onReconcile={handleReconcile}
           onCancelScan={handleCancelScan}
         />
+        )}
 
         {/* Status bar - only rendered after a drive is selected */}
         {selectedDrive && (
