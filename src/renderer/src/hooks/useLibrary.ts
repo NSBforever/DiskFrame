@@ -23,6 +23,8 @@ export interface LibraryQuery {
   order: string
   /** 'date' | 'size-desc' | 'size-asc' - see libraryQuery.SortKey. */
   sort: string
+  /** Folder view: only files under this folder (a prefix ending in a backslash). */
+  folder?: string | null
 }
 
 export interface LibraryGroup {
@@ -120,7 +122,7 @@ export const MAX_RANGE_ROWS = 5000
  * lost the user's place - see galleryAnchor.ts).
  */
 function sameFiles(a: LibraryQuery, b: LibraryQuery): boolean {
-  return a.drive === b.drive && a.nav === b.nav && a.search === b.search
+  return a.drive === b.drive && a.nav === b.nav && a.search === b.search && (a.folder ?? null) === (b.folder ?? null)
 }
 
 function sameQuery(a: LibraryQuery | null, b: LibraryQuery | null): boolean {
@@ -129,6 +131,7 @@ function sameQuery(a: LibraryQuery | null, b: LibraryQuery | null): boolean {
     a.drive === b.drive &&
     a.nav === b.nav &&
     a.search === b.search &&
+    (a.folder ?? null) === (b.folder ?? null) &&
     a.groupBy === b.groupBy &&
     a.order === b.order &&
     a.sort === b.sort

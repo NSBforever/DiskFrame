@@ -2634,6 +2634,11 @@ export function getCatalogueVersion(): string {
   return mainReads.version()
 }
 
+/** Main-thread fallback for the worker's folder view read. */
+export function getFolderChildren(q: LibraryQuery): ReturnType<LibraryReads['folderChildren']> {
+  return mainReads.folderChildren(q)
+}
+
 /** One page and the version it was read at, from the same snapshot. */
 export function getLibraryPage(q: LibraryQuery, offset: number, limit: number): { rows: ScannedFile[]; version: string } {
   const bounded = Math.max(1, Math.min(Math.floor(limit) || 1, MAX_PAGE_SIZE))

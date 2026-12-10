@@ -90,6 +90,16 @@ test('pages from the cached ordering are exactly the OFFSET pages, for every gro
   }
 })
 
+test('a folder is its own cached ordering, never the whole drive one', () => {
+  const db = makeDb()
+  const reads = new LibraryReads(db as unknown as ReadDb)
+  const whole = cachedWalk(reads, q(), 50)
+  const inA = cachedWalk(reads, q({ folder: 'D:\\A\\' }), 50)
+  assert.deepEqual(inA, offsetWalk(db, q({ folder: 'D:\\A\\' }), 50))
+  assert.ok(inA.length > 0 && inA.length < whole.length)
+  assert.ok(inA.every((p) => p.startsWith('D:\\A\\')))
+})
+
 test('a page carries every column the grid draws, and nothing it does not', () => {
   const db = makeDb()
   const row = new LibraryReads(db as unknown as ReadDb).page(q(), 0, 1).rows[0]

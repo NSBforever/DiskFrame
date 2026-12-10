@@ -29,6 +29,8 @@ type Request =
   | { id: number; kind: 'clusters'; query: LibraryQuery; zoom: number }
   | { id: number; kind: 'owed'; volumeId: string; exts: string[]; maxAttempts: number; limit: number }
   | { id: number; kind: 'folders'; volumeId: string }
+  // Folder view: one folder's subfolders with counts and covers.
+  | { id: number; kind: 'folderChildren'; query: LibraryQuery }
   // The Events list: the Stage 7 matcher over the whole calendar, ~100-350 ms
   // on a 62k-file volume with ~7k events - far too long for the main thread.
   | { id: number; kind: 'events'; volumeId: string | null; bufferMin: number }
@@ -46,6 +48,7 @@ const run = db.transaction((m: Request) => {
   if (m.kind === 'page') return reads.page(m.query, m.offset, m.limit)
   if (m.kind === 'owed') return reads.owedThumbnails(m.volumeId, m.exts, m.maxAttempts, m.limit)
   if (m.kind === 'folders') return reads.folders(m.volumeId)
+  if (m.kind === 'folderChildren') return reads.folderChildren(m.query)
   if (m.kind === 'events') return eventCards(db as unknown as CalDb, m.volumeId, m.bufferMin)
   if (m.kind === 'volumes') return reads.volumes()
   if (m.kind === 'collections') return listCollections(db as unknown as ColDb, m.volumeIds, { crossDrive: m.crossDrive })

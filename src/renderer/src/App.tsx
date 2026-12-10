@@ -120,6 +120,7 @@ import { DriveScopeChip } from './components/AllDrives'
 import { ALL_DRIVES_KEY as ALL_DRIVES } from '../../main/libraryQuery'
 import AboutConnect from './components/AboutConnect'
 import DuplicatesPage from './components/Duplicates'
+import FoldersPage from './components/Folders'
 import GlassSelect from './components/GlassSelect'
 import { UpdateNotice, UpdateSettings } from './components/Updates'
 import { PrivacySettings, StartupSheets } from './components/ReleaseAndPrivacy'
@@ -1851,6 +1852,9 @@ export default function App(): React.JSX.Element {
   const lightboxRef = useRef<typeof lightbox>(null)
   lightboxRef.current = lightbox
   const [activeView, setActiveView] = useState('Grid')
+  // All Files' folder view: the folder being browsed (null = the drive's root).
+  // In Grid/Timeline it limits the gallery to that folder.
+  const [browseFolder, setBrowseFolder] = useState<string | null>(null)
 
   // Both of these are user preferences, so they outlive the window. Same
   // localStorage the theme uses - no round trip to the main process for a
@@ -2528,10 +2532,25 @@ export default function App(): React.JSX.Element {
   const libraryQuery = useMemo<LibraryQuery | null>(
     () =>
       selectedDrive
-        ? { drive: selectedDrive, nav: galleryNav, search: searchQuery, groupBy, order: viewOrder, sort: sortKey }
+        ? {
+            drive: selectedDrive,
+            nav: galleryNav,
+            search: searchQuery,
+            groupBy,
+            order: viewOrder,
+            sort: sortKey,
+            folder: galleryNav === 'all' ? browseFolder : null
+          }
         : null,
-    [selectedDrive, galleryNav, searchQuery, groupBy, viewOrder, sortKey]
+    [selectedDrive, galleryNav, searchQuery, groupBy, viewOrder, sortKey, browseFolder]
   )
+  // A folder belongs to the drive it was found on.
+  useEffect(() => setBrowseFolder(null), [selectedDrive])
+  // Folders is a view of All Files only.
+  const showFolders = activeView === 'Folders' && activeNav === 'all'
+  useEffect(() => {
+    if (activeView === 'Folders' && activeNav !== 'all') setActiveView('Grid')
+  }, [activeView, activeNav])
   const library = useLibrary(libraryQuery, anchorRef)
   // Derived, not a second source of truth. It used to be its own state, set
   // when the full-catalogue payload landed - so it said "ready" based on one
@@ -3476,11 +3495,24 @@ export default function App(): React.JSX.Element {
               />
             )}
 
+            {/* The folder the gallery is limited to: its name opens it among its folders. */}
+            {activeNav === 'all' && browseFolder && !showFolders && (
+              <div className="fold-chip">
+                <button type="button" onClick={() => setActiveView('Folders')} title={browseFolder}>
+                  <FolderOpen size={13} aria-hidden="true" />
+                  {browseFolder.slice(0, -1).split('\\').pop()}
+                </button>
+                <button type="button" aria-label="Show every folder" title="Show every folder" onClick={() => setBrowseFolder(null)}>
+                  <X size={13} aria-hidden="true" />
+                </button>
+              </div>
+            )}
+
             {/* Views selector tab */}
             {isGalleryPage && activeNav !== 'trash' && (
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                 <div style={{ display: 'flex', gap: '2px', background: 'var(--app-surface, var(--app-surface, #111113))', borderRadius: '4px', padding: '2px', border: '1px solid rgba(255,255,255,0.04)' }}>
-                  {['Grid', 'Timeline', 'Years'].map(v => (
+                  {(activeNav === 'all' ? ['Grid', 'Timeline', 'Years', 'Folders'] : ['Grid', 'Timeline', 'Years']).map(v => (
                     <div key={v} onClick={() => setActiveView(v)} style={{ padding: '3px 10px', borderRadius: '3px', cursor: 'pointer', fontSize: '10px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px', background: activeView === v ? '#1e1e24' : 'transparent', color: activeView === v ? '#ffffff' : 'var(--app-fg-dim, #8a8a8f)', transition: 'all 0.15s ease' }}>{v}</div>
                   ))}
                 </div>
@@ -3495,6 +3527,17 @@ export default function App(): React.JSX.Element {
         )}
 
         {/* Isolated Scroll Content Area */}
+        {showFolders && libraryQuery ? (
+          <FoldersPage
+            query={libraryQuery}
+            folder={browseFolder}
+            onBrowse={setBrowseFolder}
+            onShowFiles={(f) => {
+              setBrowseFolder(f)
+              setActiveView('Grid')
+            }}
+          />
+        ) : (
         <MainContentArea
           favRecords={favRecords}
           activeNav={activeNav}
@@ -3563,6 +3606,7 @@ export default function App(): React.JSX.Element {
           onReconcile={handleReconcile}
           onCancelScan={handleCancelScan}
         />
+        )}
 
         {/* Status bar - only rendered after a drive is selected */}
         {selectedDrive && (

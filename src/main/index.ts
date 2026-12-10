@@ -70,6 +70,7 @@ import {
   SAMPLE_DRIVE_KEY,
   getLibrarySummary,
   getLibraryPage,
+  getFolderChildren,
   MAX_PAGE_SIZE,
   purgeGeneratedAssetRows,
   clearThumbSentinels,
@@ -1572,7 +1573,8 @@ app.whenReady().then(() => {
         groupBy: (GROUP_BYS as readonly string[]).includes(String(q.groupBy)) ? (q.groupBy as LibraryQuery['groupBy']) : 'day',
         order: q.order === 'reverse' ? 'reverse' : 'default',
         sort: (SORT_KEYS as readonly string[]).includes(String(q.sort)) ? (q.sort as LibraryQuery['sort']) : 'date',
-        bbox: normalizeBounds((q as { bbox?: unknown }).bbox)
+        bbox: normalizeBounds((q as { bbox?: unknown }).bbox),
+        folder: normalizeFolder(q.folder)
       }
     }
     const drive = q.drive === SAMPLE_DRIVE_KEY ? SAMPLE_DRIVE_KEY : normalizeDrive(q.drive)
@@ -1589,8 +1591,16 @@ app.whenReady().then(() => {
       groupBy: (GROUP_BYS as readonly string[]).includes(String(q.groupBy)) ? (q.groupBy as LibraryQuery['groupBy']) : 'day',
       order: q.order === 'reverse' ? 'reverse' : 'default',
       sort: (SORT_KEYS as readonly string[]).includes(String(q.sort)) ? (q.sort as LibraryQuery['sort']) : 'date',
-      bbox: normalizeBounds((q as { bbox?: unknown }).bbox)
+      bbox: normalizeBounds((q as { bbox?: unknown }).bbox),
+      folder: normalizeFolder(q.folder)
     }
+  }
+
+  /** A folder prefix ("C:\Pictures\") or nothing. Only ever a bound SQL parameter. */
+  function normalizeFolder(raw: unknown): string | null {
+    return typeof raw === 'string' && raw.length <= 4096 && /^[A-Za-z]:\\/.test(raw) && raw.endsWith('\\')
+      ? raw
+      : null
   }
 
   /** Four finite edges or nothing - a half-specified box must not widen a query. */
@@ -1624,6 +1634,16 @@ app.whenReady().then(() => {
     const res = await readLibrary(catalogueDbPath, { kind: 'summary', query: q, anchor }, () => getLibrarySummary(q, anchor))
     diag('library', `summary ${q.drive}/${q.nav}/${q.groupBy}: ${res.total} files in ${res.groups.length} groups (${Date.now() - t0}ms)`)
     return res
+  })
+
+  // Folder view: one folder's subfolders, read on the library worker.
+  ipcMain.handle('library-folders', async (_event, raw) => {
+    const q = await normalizeQuery(raw)
+    if (!q) return []
+    const t0 = Date.now()
+    const rows = await readLibrary(catalogueDbPath, { kind: 'folderChildren', query: q }, () => getFolderChildren(q))
+    diag('library', `folders ${q.folder ?? q.drive}: ${rows.length} entries (${Date.now() - t0}ms)`)
+    return rows
   })
 
   ipcMain.handle('library-map-clusters', async (_event, raw) => {
