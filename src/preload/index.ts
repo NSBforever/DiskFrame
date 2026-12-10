@@ -52,6 +52,17 @@ const api = {
       ipcRenderer.removeListener('duplicates-progress', listener)
     }
   },
+  /** Disk usage: walks the whole drive (sizes only), then serves slices of the tree. */
+  diskUsageScan: (drive: string) => ipcRenderer.invoke('disk-usage-scan', drive),
+  diskUsageView: (drive: string, path: string[]) => ipcRenderer.invoke('disk-usage-view', drive, path),
+  cancelDiskUsage: () => ipcRenderer.invoke('cancel-disk-usage'),
+  onDiskUsageProgress: (cb: (p: { files: number; bytes: number; dir: string; used: number }) => void) => {
+    const listener = (_e: unknown, p: { files: number; bytes: number; dir: string; used: number }): void => cb(p)
+    ipcRenderer.on('disk-usage-progress', listener)
+    return () => {
+      ipcRenderer.removeListener('disk-usage-progress', listener)
+    }
+  },
   onDriveOpened: (
     cb: (d: { drive: string; indexed: number; needsInitialScan: boolean; identityUnresolved: boolean }) => void
   ) => {

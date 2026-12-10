@@ -120,6 +120,7 @@ import { DriveScopeChip } from './components/AllDrives'
 import { ALL_DRIVES_KEY as ALL_DRIVES } from '../../main/libraryQuery'
 import AboutConnect from './components/AboutConnect'
 import DuplicatesPage from './components/Duplicates'
+import DiskUsagePage from './components/DiskUsage'
 import FoldersPage from './components/Folders'
 import GlassSelect from './components/GlassSelect'
 import { UpdateNotice, UpdateSettings } from './components/Updates'
@@ -187,7 +188,8 @@ import {
   LayoutGrid,
   Monitor,
   CirclePlay,
-  Search as SearchIcon
+  Search as SearchIcon,
+  ChartPie
 } from 'lucide-react'
 import { SettingsCard, SettingRow, SettingsSwitch, SettingsSlider } from './components/SettingsCard'
 import { mediaUrl } from '../../main/mediaUrl'
@@ -1304,6 +1306,8 @@ const MainContentArea: React.FC<{
     )
   }
 
+  if (activeNav === 'diskusage' && selectedDrive) return <DiskUsagePage drive={selectedDrive} />
+
   if (activeNav === 'map') {
     return (
       <div
@@ -1884,7 +1888,13 @@ export default function App(): React.JSX.Element {
   // query nor loses which filter the user was browsing.
   const [galleryNav, setGalleryNav] = useState('all')
   useEffect(() => {
-    if (activeNav !== 'settings' && activeNav !== 'map' && activeNav !== 'events' && activeNav !== 'duplicates')
+    if (
+      activeNav !== 'settings' &&
+      activeNav !== 'map' &&
+      activeNav !== 'events' &&
+      activeNav !== 'duplicates' &&
+      activeNav !== 'diskusage'
+    )
       setGalleryNav(activeNav)
   }, [activeNav])
   const [hoverPreviewsEnabled, setHoverPreviewsEnabled] = useState(
@@ -2689,7 +2699,11 @@ export default function App(): React.JSX.Element {
   // search, Index Folder, the date ruler, the action circle and the
   // gallery footer all belong to the library, not to it.
   const isGalleryPage =
-    activeNav !== 'settings' && activeNav !== 'map' && activeNav !== 'events' && activeNav !== 'duplicates'
+    activeNav !== 'settings' &&
+    activeNav !== 'map' &&
+    activeNav !== 'events' &&
+    activeNav !== 'duplicates' &&
+    activeNav !== 'diskusage'
   const formatGroupKey = useMemo(() => makeGroupFormatter(groupBy), [groupBy])
   patchLibraryThumbRef.current = library.patchThumb
 
@@ -2730,6 +2744,7 @@ export default function App(): React.JSX.Element {
       { id: 'events', label: 'Events', icon: <Compass size={18} />, isActive: activeNav === 'events', onClick: () => setActiveNav('events') },
       { id: 'favourites', label: 'Favourites', icon: <Star size={18} />, isActive: activeNav === 'favourites', badge: favCount, onClick: () => setActiveNav('favourites') },
       { id: 'duplicates', label: 'Duplicates', icon: <Copy size={18} />, isActive: activeNav === 'duplicates', onClick: () => setActiveNav('duplicates') },
+      { id: 'diskusage', label: 'Disk usage', icon: <ChartPie size={18} />, isActive: activeNav === 'diskusage', onClick: () => setActiveNav('diskusage') },
       { id: 'trash', label: 'Trash', icon: <Trash2 size={18} />, isActive: activeNav === 'trash', badge: trashCount, onClick: () => setActiveNav('trash') },
       { id: 'settings', label: 'Settings', icon: <Settings size={18} />, isActive: activeNav === 'settings', onClick: () => setActiveNav('settings') }
     ],
@@ -3295,6 +3310,7 @@ export default function App(): React.JSX.Element {
               { id: 'events', label: 'Events', icon: <Compass size={14} /> },
               { id: 'favourites', label: 'Favourites', icon: <Star size={14} /> },
               { id: 'duplicates', label: 'Duplicates', icon: <Copy size={14} /> },
+              { id: 'diskusage', label: 'Disk usage', icon: <ChartPie size={14} /> },
               { id: 'trash', label: 'Trash', icon: <Trash2 size={14} /> },
               { id: 'settings', label: 'Settings', icon: <Settings size={14} /> }
             ].map(item => (
@@ -3366,7 +3382,7 @@ export default function App(): React.JSX.Element {
                 >
                   <ArrowLeft size={12} color="#e11d2e" />
                   <span>
-                    <span style={{ color: '#ffffff' }}>{selectedDrive === ALL_DRIVES ? 'All Drives' : selectedDrive}</span> · <span style={{ color: '#e11d2e' }}>{activeNav}</span>
+                    <span style={{ color: '#ffffff' }}>{selectedDrive === ALL_DRIVES ? 'All Drives' : selectedDrive}</span> · <span style={{ color: '#e11d2e' }}>{activeNav === 'diskusage' ? 'disk usage' : activeNav}</span>
                   </span>
                 </div>
               ) : (

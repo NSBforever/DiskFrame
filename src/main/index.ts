@@ -113,6 +113,8 @@ import {
   saveFileHashes
 } from './scanner'
 import type { LibraryQuery } from './libraryQuery'
+import type { DuResult } from './diskUsage'
+import { duView, findNode } from './treemap'
 import { getMapClusters, getCatalogueVersion } from './scanner'
 
 import {
@@ -1886,6 +1888,56 @@ app.whenReady().then(() => {
   })
   ipcMain.handle('cancel-duplicates', () => {
     void duplicatesWorker?.terminate()
+    return true
+  })
+
+  // ── DISK USAGE ── (diskUsageWorker.ts; one walk at a time. Only the latest
+  // drive's tree is kept, in memory, so revisiting the page is instant.)
+  let diskUsageWorker: Worker | null = null
+  let diskUsage: (DuResult & { drive: string; at: number }) | null = null
+  ipcMain.handle('disk-usage-scan', async (event, raw: unknown) => {
+    const drive = normalizeDrive(raw)
+    if (!drive) return { error: 'Pick a drive first.' }
+    void diskUsageWorker?.terminate()
+    const started = Date.now()
+    const w = new Worker(join(__dirname, 'diskUsageWorker.js'), { workerData: { root: `${drive}\\` } })
+    diskUsageWorker = w
+    return new Promise((resolve) => {
+      w.on('message', (m: { type: string; message?: string } & Partial<DuResult>) => {
+        if (m.type === 'progress') {
+          if (!event.sender.isDestroyed()) event.sender.send('disk-usage-progress', m)
+        } else if (m.type === 'done' && m.tree) {
+          diskUsage = { tree: m.tree, files: m.files ?? 0, denied: m.denied ?? 0, capacity: m.capacity, free: m.free, drive, at: Date.now() }
+          diag('disk-usage', `${drive} ${diskUsage.files} files, ${diskUsage.denied} folders unreadable, ${Date.now() - started} ms`)
+          resolve({ ok: true })
+          void w.terminate()
+        } else if (m.type === 'error') {
+          diag('disk-usage', `walk failed: ${m.message}`)
+          resolve({ error: m.message })
+        }
+      })
+      w.on('error', (e) => resolve({ error: e.message }))
+      // Terminated before 'done': the user cancelled or a new walk replaced this one.
+      w.on('exit', () => {
+        if (diskUsageWorker === w) diskUsageWorker = null
+        resolve({ cancelled: true })
+      })
+    })
+  })
+  ipcMain.handle('disk-usage-view', (_event, raw: unknown, rawPath: unknown) => {
+    const drive = normalizeDrive(raw)
+    const r = diskUsage
+    if (!drive || !r || r.drive !== drive) return null
+    const path =
+      Array.isArray(rawPath) && rawPath.length <= 256 && rawPath.every((s) => typeof s === 'string')
+        ? (rawPath as string[])
+        : []
+    const node = findNode(r.tree, path)
+    if (!node) return null
+    return { node: duView(node, 4), path, total: r.tree.size, files: r.files, denied: r.denied, capacity: r.capacity, free: r.free, at: r.at }
+  })
+  ipcMain.handle('cancel-disk-usage', () => {
+    void diskUsageWorker?.terminate()
     return true
   })
 
