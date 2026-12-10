@@ -92,23 +92,12 @@ if (typeof window !== 'undefined' && !window.api) {
     onFavouriteToggled: (cb: any) => { favouriteToggledListeners.add(cb); return () => favouriteToggledListeners.delete(cb) },
     onFsIoProgress: (cb: any) => { fsIoProgressListeners.add(cb); return () => fsIoProgressListeners.delete(cb) },
     getTileSize: async () => 120,
-    setTileSize: async () => {}
+    setTileSize: async () => {},
+    getTrashedFiles: async () => [],
+    getTrashCount: async () => 0
   }
 }
 
-if (typeof window !== 'undefined' && !window.electron) {
-  (window as any).electron = {
-    ipcRenderer: {
-      invoke: async (channel: string) => {
-        if (channel === 'get-trashed-files') return []
-        if (channel === 'get-trash-count') return 0
-        return null
-      },
-      send: () => {},
-      on: () => () => {},
-    }
-  }
-}
 
 import MediaViewer, { findTileBox } from './components/media-viewer/MediaViewer'
 // three.js and the globe are most of the renderer bundle and only the Places
@@ -130,12 +119,19 @@ import { AddToCollectionDialog, EventsSection } from './components/Events'
 import { DriveScopeChip } from './components/AllDrives'
 import { ALL_DRIVES_KEY as ALL_DRIVES } from '../../main/libraryQuery'
 import AboutConnect from './components/AboutConnect'
+import DuplicatesPage from './components/Duplicates'
+import DiskUsagePage from './components/DiskUsage'
+import FoldersPage from './components/Folders'
 import GlassSelect from './components/GlassSelect'
 import { UpdateNotice, UpdateSettings } from './components/Updates'
+import { PrivacySettings, StartupSheets } from './components/ReleaseAndPrivacy'
 import DateScrubber from './components/DateScrubber'
 import TransferMenu, { type TransferDrive } from './components/TransferMenu'
+import TransferProgress, { type TransferJob } from './components/TransferProgress'
+import { sourceFolder, type TransferResult } from '../../main/transferProgress'
 import { progressiveUpdateAction, groupSelectionRange } from '../../main/progressiveLibrary'
-import { useLibrary, groupYear, type LibraryGroup, type LibraryQuery } from './hooks/useLibrary'
+import { useLibrary, groupYear, type AnchorTarget, type LibraryGroup, type LibraryQuery } from './hooks/useLibrary'
+import type { GalleryAnchor } from '../../main/galleryAnchor'
 
 /**
  * Group keys come out of SQL in a sortable form (an ISO date slice, rounded
@@ -153,8 +149,16 @@ function makeGroupFormatter(groupBy: string): (key: string) => string {
   }
   if (groupBy === 'year') return (k) => k || 'Unknown year'
   if (groupBy === 'location') return (k) => (k === 'none' ? 'No location info' : `Coords (${k})`)
+  if (groupBy === 'none') return () => 'All files'
   return (k) => (k === 'fav' ? 'Favourites' : 'Other files')
 }
+
+// Module level so the menu gets one stable array, not a new one per render.
+const SORT_OPTIONS: { value: 'date' | 'size-desc' | 'size-asc'; label: string }[] = [
+  { value: 'date', label: 'Sort by Date' },
+  { value: 'size-desc', label: 'Size: largest first' },
+  { value: 'size-asc', label: 'Size: smallest first' }
+]
 import {
   FolderArchive,
   Image as ImageIcon,
@@ -179,38 +183,43 @@ import {
   PanelLeftClose,
   Maximize2,
   Minimize2,
+  Minus,
   Compass,
   LayoutGrid,
   Monitor,
   CirclePlay,
-  Search as SearchIcon
+  Search as SearchIcon,
+  ChartPie
 } from 'lucide-react'
 import { SettingsCard, SettingRow, SettingsSwitch, SettingsSlider } from './components/SettingsCard'
 import { mediaUrl } from '../../main/mediaUrl'
 
 /**
- * Enters or leaves the app's own full screen (F11 does the same). Always
- * labelled with what it will do, so leaving full screen is never a guess.
- * Separate from the viewer's full screen, which belongs to the viewer.
+ * The window's corner controls, in the familiar three dots: close, minimise,
+ * and the app's own full screen (F11 does the same). The glyphs show while the
+ * pointer is over the group; each button is labelled with what it will do, so
+ * leaving full screen is never a guess. Separate from the viewer's full screen,
+ * which belongs to the viewer.
  */
-function FullscreenToggle({ on, onToggle, floating }: { on: boolean; onToggle: () => void; floating?: boolean }): React.JSX.Element {
+function WindowControls({ on, onToggle, floating }: { on: boolean; onToggle: () => void; floating?: boolean }): React.JSX.Element {
   return (
-    <button
-      onClick={onToggle}
-      title={on ? 'Exit full screen (F11)' : 'Full screen (F11)'}
-      aria-label={on ? 'Exit full screen' : 'Enter full screen'}
-      className="df-fullscreen-toggle"
-      style={{
-        display: 'flex', alignItems: 'center', gap: '6px', height: '26px', padding: '0 10px',
-        background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: '4px',
-        cursor: 'pointer', color: 'var(--app-fg-dim, #8a8a8f)', fontSize: '10px', fontWeight: 700,
-        textTransform: 'uppercase', letterSpacing: '0.5px', whiteSpace: 'nowrap',
-        ...(floating ? { position: 'fixed', top: '14px', right: '18px', zIndex: 50 } : {})
-      }}
-    >
-      {on ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
-      {on ? 'Exit full screen' : 'Full screen'}
-    </button>
+    <div className={`df-window-controls${floating ? ' is-floating' : ''}`} role="group" aria-label="Window">
+      <button type="button" className="df-wc df-wc-close" title="Close DiskFrame" aria-label="Close DiskFrame" onClick={() => void window.api.closeWindow()}>
+        <X size={8} strokeWidth={3} aria-hidden />
+      </button>
+      <button type="button" className="df-wc df-wc-min" title="Minimize" aria-label="Minimize" onClick={() => void window.api.minimizeWindow()}>
+        <Minus size={8} strokeWidth={3} aria-hidden />
+      </button>
+      <button
+        type="button"
+        className="df-wc df-wc-full"
+        title={on ? 'Exit full screen (F11)' : 'Full screen (F11)'}
+        aria-label={on ? 'Exit full screen' : 'Enter full screen'}
+        onClick={onToggle}
+      >
+        {on ? <Minimize2 size={7} strokeWidth={3} aria-hidden /> : <Maximize2 size={7} strokeWidth={3} aria-hidden />}
+      </button>
+    </div>
   )
 }
 
@@ -227,6 +236,8 @@ export interface ScannedFile {
   name: string
   ext: string
   size: number
+  /** Modified time (ms) when last indexed; rows from SELECT * carry it. */
+  mtime?: number | null
   date: string
   year: string
   month: string
@@ -659,15 +670,19 @@ const MainContentArea: React.FC<{
   groupBy: string
   onDragStart: (file: ScannedFile, e: React.DragEvent) => void
   setActiveView: (view: string) => void
-  /** Bumped to send the grid back to the top after a grouping/order change. */
-  scrollToTopNonce: number
   onGridZoomOutBeyond: () => void
   onGridZoomInBeyond: () => void
-  visibleKeyRefProp: React.MutableRefObject<string | null>
-  pendingGroupAnchorRef: React.MutableRefObject<string | null>
+  /** Where to put the viewport after a rearrangement (useLibrary). */
+  anchorTarget: AnchorTarget | null
+  /** The active view's "what is at the top now" probe, for App to capture before a rearrangement. */
+  anchorProbeRef: React.MutableRefObject<((mode: GalleryAnchor['mode']) => GalleryAnchor | null) | null>
   thumbVersion: number
   hoverPreviewsEnabled: boolean
   onHoverPreviewsChange: (enabled: boolean) => void
+  deleteMode: 'recycle' | 'permanent'
+  onDeleteModeChange: (mode: 'recycle' | 'permanent') => void
+  /** Duplicates: sends these files to DiskFrame Trash, the same way the gallery does. */
+  onTrashFiles: (files: ScannedFile[]) => Promise<void>
   aiSearchButtonEnabled: boolean
   onAiSearchButtonChange: (enabled: boolean) => void
   startFullscreen: boolean
@@ -733,14 +748,16 @@ const MainContentArea: React.FC<{
   groupBy,
   onDragStart,
   setActiveView,
-  scrollToTopNonce,
   onGridZoomOutBeyond,
   onGridZoomInBeyond,
-  visibleKeyRefProp,
-  pendingGroupAnchorRef,
+  anchorTarget,
+  anchorProbeRef,
   thumbVersion,
   hoverPreviewsEnabled,
   onHoverPreviewsChange,
+  deleteMode,
+  onDeleteModeChange,
+  onTrashFiles,
   aiSearchButtonEnabled,
   onAiSearchButtonChange,
   startFullscreen,
@@ -913,23 +930,43 @@ const MainContentArea: React.FC<{
 
   const [gridScrollRequest, setGridScrollRequest] = useState<{ key: string; nonce: number } | null>(null)
 
-  // Re-anchor after a grouping change. Group keys are date slices, so the group
-  // covering the same moment is whichever key is a prefix of the old one, or
-  // has the old one as its prefix. Resolved against the new summary, so keeping
-  // the user's place needs no file rows at all.
+  // Timeline keeps its place across a rearrangement too. Its list is two
+  // items per group (header, preview row), so the top item names the group;
+  // the grid does the same at tile precision (PhotoGrid's anchor probe).
+  const timelineTopRef = useRef(0)
+  const timelineStateRef = useRef({ items: timelineItems, groups: libraryGroups, getRow })
+  timelineStateRef.current = { items: timelineItems, groups: libraryGroups, getRow }
+  const timelineActive = activeView === 'Timeline' && activeNav !== 'favourites' && activeNav !== 'trash'
   useEffect(() => {
-    const anchor = pendingGroupAnchorRef.current
-    if (!anchor || libraryGroups.length === 0) return
-    pendingGroupAnchorRef.current = null
-    const match =
-      libraryGroups.find((g) => anchor.startsWith(g.key)) ??
-      libraryGroups.find((g) => g.key.startsWith(anchor))
-    if (match) setGridScrollRequest({ key: match.key, nonce: Date.now() })
-  }, [libraryGroups, pendingGroupAnchorRef])
+    if (!timelineActive) return
+    const probe = (mode: GalleryAnchor['mode']): GalleryAnchor | null => {
+      const { items, groups, getRow: row } = timelineStateRef.current
+      const item = items[timelineTopRef.current]
+      const g = item && groups.find((x) => x.key === item.monthKey)
+      if (!g) return null
+      const f = row(g.offset)
+      return { path: f?.path ?? null, volumeId: f?.volume_id ?? null, date: f?.date ?? g.maxDate ?? null, offsetPx: 0, mode }
+    }
+    anchorProbeRef.current = probe
+    return () => {
+      if (anchorProbeRef.current === probe) anchorProbeRef.current = null
+    }
+  }, [timelineActive, anchorProbeRef])
+  const appliedTimelineAnchorRef = useRef<number | null>(null)
+  useEffect(() => {
+    const n = anchorTarget?.nonce ?? null
+    // A target that arrived while another view was showing is not this list's.
+    if (!timelineActive || !anchorTarget) {
+      appliedTimelineAnchorRef.current = n
+      return
+    }
+    if (appliedTimelineAnchorRef.current === n) return
+    appliedTimelineAnchorRef.current = n
+    virtuosoRef.current?.scrollToIndex({ index: anchorTarget.groupIndex * 2, align: 'start' })
+  }, [timelineActive, anchorTarget])
   const [visibleKey, setVisibleKey] = useState<string | null>(null)
   const onVisibleKeyChange = useCallback((key: string | null) => {
     setVisibleKey(key)
-    visibleKeyRefProp.current = key
   }, [])
   // The scrubber's position dot is moved directly through this ref on every
   // scroll frame - true scroll progress, not React state, so scrolling never
@@ -1121,7 +1158,7 @@ const MainContentArea: React.FC<{
                 Trash Collection
               </h2>
               <div style={{ fontSize: '9px', color: 'var(--app-fg-dim, #8a8a8f)', marginTop: '4px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                Items in trash are soft-deleted and permanently purged after 30 days.
+                Items stay in Trash for 30 days, then go to the Windows Recycle Bin. Drives without one keep them here.
               </div>
             </div>
             {trashedFiles.length > 0 && (
@@ -1245,6 +1282,32 @@ const MainContentArea: React.FC<{
     )
   }
 
+  // Duplicates: a page of its own, like Events. Its tiles are the gallery's, so
+  // a copy opens, favourites and right-clicks exactly as it does there.
+  if (activeNav === 'duplicates' && selectedDrive) {
+    return (
+      <DuplicatesPage
+        drive={selectedDrive}
+        onTrash={onTrashFiles}
+        renderTile={(f: ScannedFile, list: ScannedFile[], size: number) => (
+          <FileTile
+            file={f}
+            thumbKey={f.thumb}
+            onOpen={(file, e) => handleTileOpen(file, list, e)}
+            onFav={handleFav}
+            isFav={favourites.has(f.path)}
+            isSelected={false}
+            onSelect={() => {}}
+            onContextMenu={(file, e) => handleTileContextMenu(file, list, e)}
+            tileSize={size}
+          />
+        )}
+      />
+    )
+  }
+
+  if (activeNav === 'diskusage' && selectedDrive) return <DiskUsagePage drive={selectedDrive} />
+
   if (activeNav === 'map') {
     return (
       <div
@@ -1358,7 +1421,8 @@ const MainContentArea: React.FC<{
           onMarquee={handleMarquee}
           onEmptyClick={handleEmptyGridClick}
           scrollRequest={gridScrollRequest}
-          scrollToTopNonce={scrollToTopNonce}
+          anchorTarget={anchorTarget}
+          anchorProbeRef={anchorProbeRef}
           thumbVersion={thumbVersion}
           hoverPreviewsEnabled={hoverPreviewsEnabled}
           onVisibleKeyChange={onVisibleKeyChange}
@@ -1403,6 +1467,9 @@ const MainContentArea: React.FC<{
           overscan={overscanPx}
           components={virtuosoComponents}
           ref={virtuosoRef}
+          rangeChanged={(r) => {
+            timelineTopRef.current = r.startIndex
+          }}
         />
       </div>
     )
@@ -1505,11 +1572,38 @@ const MainContentArea: React.FC<{
                   />
                 </SettingRow>
               </SettingsCard>
+
+              <SettingsCard
+                id="deleting"
+                icon={<Trash2 size={16} />}
+                title="Deleting files"
+                description="Deleted files wait in DiskFrame Trash for 30 days, where you can restore them."
+              >
+                <SettingRow
+                  label="Empty Trash and Delete Forever"
+                  hint={
+                    deleteMode === 'permanent'
+                      ? 'Files are deleted for good, also on drives with no Recycle Bin such as USB sticks and SD cards. This cannot be undone.'
+                      : 'Files go to the Windows Recycle Bin. Drives without one (USB sticks, SD cards, network shares) keep the files in Trash instead.'
+                  }
+                >
+                  <GlassSelect
+                    label="What Empty Trash and Delete Forever do"
+                    value={deleteMode}
+                    onChange={onDeleteModeChange}
+                    options={[
+                      { value: 'recycle', label: 'Move to Recycle Bin' },
+                      { value: 'permanent', label: 'Delete permanently' }
+                    ]}
+                  />
+                </SettingRow>
+              </SettingsCard>
             </div>
 
             <div className="settings-col">
               <UpdateSettings />
               <CalendarSettings />
+              <PrivacySettings />
 
               <SettingsCard
                 id="search"
@@ -1557,7 +1651,7 @@ const MainContentArea: React.FC<{
                 Trash Collection
               </h2>
               <div style={{ fontSize: '9px', color: 'var(--app-fg-dim, #8a8a8f)', marginTop: '4px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                Items in trash are soft-deleted and permanently purged after 30 days.
+                Items stay in Trash for 30 days, then go to the Windows Recycle Bin. Drives without one keep them here.
               </div>
             </div>
           </div>
@@ -1704,10 +1798,15 @@ export default function App(): React.JSX.Element {
     appVersion: string
     buildCommit: string
   } | null>(null)
-  // The group key currently under the top edge, and the one to re-anchor to
-  // after a grouping change.
-  const visibleKeyRef = useRef<string | null>(null)
-  const pendingGroupAnchorRef = useRef<string | null>(null)
+  // Keeping the user's place across a change of grouping, view order or sort
+  // (galleryAnchor.ts): the active view's probe reports what is at the top of
+  // the viewport, captured into anchorRef just before the change; useLibrary
+  // sends it with the new summary and hands back where to scroll.
+  const anchorProbeRef = useRef<((mode: GalleryAnchor['mode']) => GalleryAnchor | null) | null>(null)
+  const anchorRef = useRef<GalleryAnchor | null>(null)
+  const captureAnchor = useCallback((mode: GalleryAnchor['mode']): void => {
+    anchorRef.current = anchorProbeRef.current?.(mode) ?? null
+  }, [])
   // What the cached open reported: how many records exist for this drive, and
   // whether it has never been indexed (which needs a first scan the user asks for).
   const [driveOpened, setDriveOpened] = useState<{
@@ -1742,12 +1841,24 @@ export default function App(): React.JSX.Element {
   // `index` navigates the paged library. `list` is only set by the views that
   // are not the library - favourites, trash - which hold their own arrays.
   const [lightbox, setLightbox] = useState<{ file: ScannedFile; index: number; rect?: DOMRect; list?: ScannedFile[] } | null>(null)
+  // A safe eject of the drive the viewer is showing closes the viewer, which
+  // stops its playback the same way closing it by hand does.
+  useEffect(
+    () =>
+      window.api.onDriveEjecting(({ letters }) =>
+        setLightbox((lb) => (lb && letters.includes(lb.file.path.slice(0, 2).toUpperCase()) ? null : lb))
+      ),
+    []
+  )
   // Navigation reads the library live, so it is not pinned to whatever rows
   // happened to be resident when the viewer opened.
   const libraryRef = useRef<ReturnType<typeof useLibrary> | null>(null)
   const lightboxRef = useRef<typeof lightbox>(null)
   lightboxRef.current = lightbox
   const [activeView, setActiveView] = useState('Grid')
+  // All Files' folder view: the folder being browsed (null = the drive's root).
+  // In Grid/Timeline it limits the gallery to that folder.
+  const [browseFolder, setBrowseFolder] = useState<string | null>(null)
 
   // Both of these are user preferences, so they outlive the window. Same
   // localStorage the theme uses - no round trip to the main process for a
@@ -1761,21 +1872,30 @@ export default function App(): React.JSX.Element {
   const lastZoomDirRef = useRef<'in' | 'out' | null>(null)
 
   // Redesign / Trash / AI State
-  const [groupBy, setGroupBy] = useState<'day' | 'month' | 'year' | 'location' | 'favorites'>('day')
+  const [groupBy, setGroupBy] = useState<'day' | 'month' | 'year' | 'location' | 'favorites' | 'none'>('day')
   const [viewOrder, setViewOrder] = useState<'default' | 'reverse'>('default')
+  // Orders the files inside each group (libraryQuery.SortKey). Independent of
+  // viewOrder, which decides which end of the timeline comes first.
+  const [sortKey, setSortKey] = useState<'date' | 'size-desc' | 'size-asc'>('date')
   // Bumped when the user picks a different grouping or order from the menus.
   // The list they were looking at no longer exists, so staying at the same
   // pixel offset drops them somewhere arbitrary in the new one - which reads
   // as "the sort did nothing". Zoom-driven grouping changes do NOT bump this:
   // they keep their own anchor so the zoom animation stays continuous.
-  const [scrollToTopNonce, setScrollToTopNonce] = useState(0)
 
   // Settings and Map are destinations, not library filters. Keeping the query
   // on the last gallery filter means visiting one neither re-runs the library
   // query nor loses which filter the user was browsing.
   const [galleryNav, setGalleryNav] = useState('all')
   useEffect(() => {
-    if (activeNav !== 'settings' && activeNav !== 'map' && activeNav !== 'events') setGalleryNav(activeNav)
+    if (
+      activeNav !== 'settings' &&
+      activeNav !== 'map' &&
+      activeNav !== 'events' &&
+      activeNav !== 'duplicates' &&
+      activeNav !== 'diskusage'
+    )
+      setGalleryNav(activeNav)
   }, [activeNav])
   const [hoverPreviewsEnabled, setHoverPreviewsEnabled] = useState(
     () => localStorage.getItem('diskframe-hover-previews') !== 'off'
@@ -1826,6 +1946,27 @@ export default function App(): React.JSX.Element {
     }
   }, [sidebarCollapsed])
   const [searchQuery, setSearchQuery] = useState('')
+  // 1.6.0 feature counters: feature names only (src/main/analytics.ts), and
+  // nothing leaves the PC unless the user allowed usage counts.
+  const onMap = activeNav === 'map' || activeView === 'Map'
+  const viewerOpen = !!lightbox
+  const searching = searchQuery.trim() !== ''
+  const onAllDrives = selectedDrive === ALL_DRIVES
+  useEffect(() => {
+    if (activeNav === 'events') window.api.trackFeature('events_opened')
+  }, [activeNav])
+  useEffect(() => {
+    if (onMap) window.api.trackFeature('map_opened')
+  }, [onMap])
+  useEffect(() => {
+    if (viewerOpen) window.api.trackFeature('viewer_opened')
+  }, [viewerOpen])
+  useEffect(() => {
+    if (searching) window.api.trackFeature('search_used')
+  }, [searching])
+  useEffect(() => {
+    if (onAllDrives) window.api.trackFeature('all_drives_opened')
+  }, [onAllDrives])
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; file: ScannedFile; currentList: ScannedFile[] } | null>(null)
   const [addToCollection, setAddToCollection] = useState<ScannedFile[] | null>(null)
   const [fileToDelete, setFileToDelete] = useState<ScannedFile | null>(null)
@@ -1841,13 +1982,42 @@ export default function App(): React.JSX.Element {
   const [showAiOverlay, setShowAiOverlay] = useState(false)
 
   // File Copy/Cut/Paste States
-  const [ioProgress, setIoProgress] = useState<{ completed: number; total: number; currentFile: string } | null>(null)
-  // Cancel was pressed; cleared when the overlay goes away.
-  const [transferStopping, setTransferStopping] = useState(false)
-  useEffect(() => {
-    if (!ioProgress) setTransferStopping(false)
-  }, [ioProgress])
+  // The copy/move in hand, and once it returns, its result. The dialog shows
+  // the outcome itself, so transfers raise no toast of their own.
+  const [transfer, setTransfer] = useState<TransferJob | null>(null)
+  const transferSeq = useRef(0)
+  const transferBusy = useRef(false)
+  const runTransfer = useCallback(
+    async (mode: 'copy' | 'move', paths: string[], drive: string, destDir?: string): Promise<TransferResult | null> => {
+      // One at a time: a paste pressed during a transfer must not start another.
+      if (transferBusy.current) return null
+      transferBusy.current = true
+      const id = ++transferSeq.current
+      setTransfer({ id, mode, total: paths.length, source: sourceFolder(paths), dest: destDir ?? `${drive}\\`, startedAt: performance.now() })
+      try {
+        const result =
+          mode === 'copy' ? await window.api.fsCopyPaste(paths, drive, destDir) : await window.api.fsCutPaste(paths, drive, destDir)
+        setTransfer((t) => (t?.id === id ? { ...t, result } : t))
+        return result
+      } catch (err) {
+        console.error('[transfer]', err)
+        setTransfer((t) => (t?.id === id ? { ...t, error: true } : t))
+        return null
+      } finally {
+        transferBusy.current = false
+      }
+    },
+    []
+  )
+  const closeTransfer = useCallback(() => setTransfer(null), [])
   const [toastMsg, setToastMsg] = useState<string | null>(null)
+  // Settings > Deleting files. Main reads its own stored copy when it deletes;
+  // this one only words the Settings row and the Trash confirmations.
+  const [deleteMode, setDeleteMode] = useState<'recycle' | 'permanent'>('recycle')
+  const handleDeleteModeChange = useCallback((mode: 'recycle' | 'permanent') => {
+    setDeleteMode(mode)
+    void window.api.setDeleteMode(mode).then(setDeleteMode)
+  }, [])
   const [indexingFolder, setIndexingFolder] = useState(false)
 
   // The one signal that hides gallery chrome. `lightbox` is the shared
@@ -1939,10 +2109,10 @@ export default function App(): React.JSX.Element {
       return
     }
     try {
-      const list = await window.electron.ipcRenderer.invoke('get-trashed-files', drive)
+      const list = await window.api.getTrashedFiles(drive)
       if (requestId !== trashRequestIdRef.current) return
       setTrashedFiles(list || [])
-      const count = await window.electron.ipcRenderer.invoke('get-trash-count', drive)
+      const count = await window.api.getTrashCount(drive)
       if (requestId !== trashRequestIdRef.current) return
       setTrashCount(count || 0)
     } catch (e) {
@@ -1964,6 +2134,11 @@ export default function App(): React.JSX.Element {
     window.api.getFavourites(drive)
   }, [])
 
+  // A transfer stopped because this page reloaded mid-pause says so once.
+  useEffect(() => {
+    void window.api.fsTransferNotice?.().then((n) => n && setToastMsg(n))
+  }, [])
+
   // Auto-clear toast alert messages after 3s
   useEffect(() => {
     if (toastMsg) {
@@ -1972,14 +2147,6 @@ export default function App(): React.JSX.Element {
     }
     return undefined
   }, [toastMsg])
-
-  // Hook background copy/move I/O progress listener
-  useEffect(() => {
-    const unsubProgress = window.api.onFsIoProgress((data) => {
-      setIoProgress(data)
-    })
-    return () => unsubProgress()
-  }, [])
 
   // Process buffered thumbnails queue on a interval (once every 300ms)
   useEffect(() => {
@@ -2224,6 +2391,10 @@ export default function App(): React.JSX.Element {
       .then((order) => setViewOrder(order === 'reverse' ? 'reverse' : 'default'))
       .catch((err) => console.error('Error loading view order preference:', err))
 
+    window.api.getDeleteMode?.()
+      .then(setDeleteMode)
+      .catch((err) => console.error('Error loading delete mode:', err))
+
     window.api.getHoverPreviews()
       .then((enabled) => setHoverPreviewsEnabled(enabled !== false))
       .catch((err) => console.error('Error loading hover previews preference:', err))
@@ -2332,8 +2503,9 @@ export default function App(): React.JSX.Element {
   }
 
   const handleViewOrderChange = (order: 'default' | 'reverse') => {
+    // The same photo stays where it is on screen; the timeline turns around it.
+    if (order !== viewOrder) captureAnchor('file')
     setViewOrder(order)
-    setScrollToTopNonce((n) => n + 1)
     window.api.setViewOrder(order).catch((err) => console.error(err))
   }
 
@@ -2350,7 +2522,7 @@ export default function App(): React.JSX.Element {
   const _handleRescan = useCallback((name: string): void => {
     setScanning(true); setScanCount(0); currentDriveRef.current = name
     setSelected(new Set())
-    window.electron.ipcRenderer.send('rescan-drive', name)
+    window.api.rescanDrive(name)
   }, [])
 
   const handleFav = useCallback((file: ScannedFile): void => {
@@ -2363,18 +2535,33 @@ export default function App(): React.JSX.Element {
     window.api.toggleFavourite(file.path, file.volume_id)
   }, [])
 
-  const handleReveal = useCallback((file: ScannedFile): void => { window.electron.ipcRenderer.send('reveal-file', file.path) }, [])
+  const handleReveal = useCallback((file: ScannedFile): void => { window.api.revealFile(file.path) }, [])
 
   // The library is read through SQLite. The renderer keeps the group summary
   // and a bounded window of pages - never the whole index.
   const libraryQuery = useMemo<LibraryQuery | null>(
     () =>
       selectedDrive
-        ? { drive: selectedDrive, nav: galleryNav, search: searchQuery, groupBy, order: viewOrder }
+        ? {
+            drive: selectedDrive,
+            nav: galleryNav,
+            search: searchQuery,
+            groupBy,
+            order: viewOrder,
+            sort: sortKey,
+            folder: galleryNav === 'all' ? browseFolder : null
+          }
         : null,
-    [selectedDrive, galleryNav, searchQuery, groupBy, viewOrder]
+    [selectedDrive, galleryNav, searchQuery, groupBy, viewOrder, sortKey, browseFolder]
   )
-  const library = useLibrary(libraryQuery)
+  // A folder belongs to the drive it was found on.
+  useEffect(() => setBrowseFolder(null), [selectedDrive])
+  // Folders is a view of All Files only.
+  const showFolders = activeView === 'Folders' && activeNav === 'all'
+  useEffect(() => {
+    if (activeView === 'Folders' && activeNav !== 'all') setActiveView('Grid')
+  }, [activeView, activeNav])
+  const library = useLibrary(libraryQuery, anchorRef)
   // Derived, not a second source of truth. It used to be its own state, set
   // when the full-catalogue payload landed - so it said "ready" based on one
   // query while the counts beside it came from another, which is how the status
@@ -2511,7 +2698,12 @@ export default function App(): React.JSX.Element {
   // Settings is its own page: grouping, sorting, the view tabs, gallery
   // search, Index Folder, the date ruler, the action circle and the
   // gallery footer all belong to the library, not to it.
-  const isGalleryPage = activeNav !== 'settings' && activeNav !== 'map' && activeNav !== 'events'
+  const isGalleryPage =
+    activeNav !== 'settings' &&
+    activeNav !== 'map' &&
+    activeNav !== 'events' &&
+    activeNav !== 'duplicates' &&
+    activeNav !== 'diskusage'
   const formatGroupKey = useMemo(() => makeGroupFormatter(groupBy), [groupBy])
   patchLibraryThumbRef.current = library.patchThumb
 
@@ -2551,6 +2743,8 @@ export default function App(): React.JSX.Element {
       { id: 'map', label: 'Map', icon: <MapIcon size={18} />, isActive: activeNav === 'map', onClick: () => setActiveNav('map') },
       { id: 'events', label: 'Events', icon: <Compass size={18} />, isActive: activeNav === 'events', onClick: () => setActiveNav('events') },
       { id: 'favourites', label: 'Favourites', icon: <Star size={18} />, isActive: activeNav === 'favourites', badge: favCount, onClick: () => setActiveNav('favourites') },
+      { id: 'duplicates', label: 'Duplicates', icon: <Copy size={18} />, isActive: activeNav === 'duplicates', onClick: () => setActiveNav('duplicates') },
+      { id: 'diskusage', label: 'Disk usage', icon: <ChartPie size={18} />, isActive: activeNav === 'diskusage', onClick: () => setActiveNav('diskusage') },
       { id: 'trash', label: 'Trash', icon: <Trash2 size={18} />, isActive: activeNav === 'trash', badge: trashCount, onClick: () => setActiveNav('trash') },
       { id: 'settings', label: 'Settings', icon: <Settings size={18} />, isActive: activeNav === 'settings', onClick: () => setActiveNav('settings') }
     ],
@@ -2588,14 +2782,11 @@ export default function App(): React.JSX.Element {
       if (nextIdx < 0 || nextIdx >= GROUP_LADDER.length) return
       groupZoomLockRef.current = now
 
-      // Keep the date the user is looking at anchored across the change. Group
-      // keys are date slices, so the containing group in the next level is a
-      // prefix of the current key (or vice versa).
-      const anchor = visibleKeyRef.current
+      // Keep the photo the user is looking at where it is (galleryAnchor.ts).
+      captureAnchor('file')
       setGroupBy(GROUP_LADDER[nextIdx])
-      if (anchor) pendingGroupAnchorRef.current = anchor
     },
-    [groupBy]
+    [groupBy, captureAnchor]
   )
 
   const handleGridZoomOutBeyond = useCallback((): void => stepGrouping('coarser'), [stepGrouping])
@@ -2805,8 +2996,7 @@ export default function App(): React.JSX.Element {
 
       let failed: string[] = []
       try {
-        const res = (await window.electron.ipcRenderer.invoke(
-          'delete-files',
+        const res = (await window.api.trashFiles(
           items.map((i) => (i.volumeId !== undefined ? { path: i.path, volumeId: i.volumeId } : i.path))
         )) as { success?: string[]; failed?: string[] }
         failed = res?.failed ?? []
@@ -2833,6 +3023,11 @@ export default function App(): React.JSX.Element {
     (file: ScannedFile): void => void trashFiles([{ path: file.path, volumeId: file.volume_id }]),
     [trashFiles]
   )
+  // Duplicates' "Move to Trash".
+  const trashDuplicateFiles = useCallback(
+    (files: ScannedFile[]): Promise<void> => trashFiles(files.map((f) => ({ path: f.path, volumeId: f.volume_id }))),
+    [trashFiles]
+  )
 
   const handleBatchFavorite = useCallback(async (): Promise<void> => {
     for (const path of selected) {
@@ -2855,31 +3050,13 @@ export default function App(): React.JSX.Element {
       const paths = Array.from(selected)
       if (paths.length === 0) return
       const drive = destDir.slice(0, 2).toUpperCase()
-      setIoProgress({ completed: 0, total: paths.length, currentFile: 'Starting…' })
-      try {
-        const res =
-          mode === 'copy'
-            ? await window.api.fsCopyPaste(paths, drive, destDir)
-            : await window.api.fsCutPaste(paths, drive, destDir)
-        const ok = res?.success?.length ?? 0
-        const failed = res?.failed ?? []
-        const verb = mode === 'copy' ? 'Copied' : 'Moved'
-        setToastMsg(
-          `${verb} ${ok} of ${paths.length} to ${destDir}` +
-            (failed.length ? ` · ${failed.length} not ${mode === 'copy' ? 'copied' : 'moved'}: ${failed[0].error}` : '') +
-            (res?.cancelled ? ` · stopped, ${res.cancelled} left where they were` : '')
-        )
-        setSelected(new Set())
-        // Moved files have left this drive's gallery.
-        if (mode === 'move' && ok > 0) void libraryRef.current?.refresh()
-      } catch (err) {
-        console.error('[transfer]', err)
-        setToastMsg('Transfer failed')
-      } finally {
-        setIoProgress(null)
-      }
+      const res = await runTransfer(mode, paths, drive, destDir)
+      if (!res) return
+      setSelected(new Set())
+      // Moved files have left this drive's gallery.
+      if (mode === 'move' && res.success.length > 0) void libraryRef.current?.refresh()
     },
-    [selected]
+    [selected, runTransfer]
   )
 
   const handleTileContextMenu = useCallback((file: ScannedFile, currentList: ScannedFile[], e: React.MouseEvent) => {
@@ -2971,30 +3148,12 @@ export default function App(): React.JSX.Element {
       const payload = JSON.parse(dataStr) as { paths?: string[] }
       if (!payload.paths || payload.paths.length === 0) return
 
-      const action = e.ctrlKey ? 'copy' : 'cut'
-      const paths = payload.paths
-
-      setIoProgress({ completed: 0, total: paths.length, currentFile: 'Initializing...' })
-
-      let result
-      if (action === 'copy') {
-        result = await window.api.fsCopyPaste(paths, driveName)
-      } else {
-        result = await window.api.fsCutPaste(paths, driveName)
-      }
-
-      const successCount = result?.success?.length ?? 0
-      const failedCount = result?.failed?.length ?? 0
-
-      setToastMsg(`${action === 'copy' ? 'Copied' : 'Moved'} ${successCount} files to ${driveName}${failedCount > 0 ? `, ${failedCount} failed` : ''}${result?.cancelled ? `, stopped with ${result.cancelled} left where they were` : ''}`)
-      setSelected(new Set())
+      if (await runTransfer(e.ctrlKey ? 'copy' : 'move', payload.paths, driveName)) setSelected(new Set())
     } catch (err) {
       console.error('Drop error', err)
       setToastMsg('Failed to process dropped files')
-    } finally {
-      setIoProgress(null)
     }
-  }, [])
+  }, [runTransfer])
 
   void [_handleRescan, _handleDragOverDrive, _handleDragEnterDrive, _handleDragLeaveDrive, _handleDropDrive]
 
@@ -3026,32 +3185,13 @@ export default function App(): React.JSX.Element {
             e.preventDefault()
             const action = clipboardActionRef.current
             const paths = clipboardPathsRef.current
-            
-            setIoProgress({ completed: 0, total: paths.length, currentFile: 'Initializing...' })
-            
-            try {
-              let result
-              if (action === 'copy') {
-                result = await window.api.fsCopyPaste(paths, selectedDrive)
-              } else {
-                result = await window.api.fsCutPaste(paths, selectedDrive)
-              }
-              
-              const successCount = result?.success?.length ?? 0
-              const failedCount = result?.failed?.length ?? 0
-              
-              setToastMsg(`${action === 'copy' ? 'Copied' : 'Moved'} ${successCount} files successfully${failedCount > 0 ? `, ${failedCount} failed` : ''}${result?.cancelled ? `, stopped with ${result.cancelled} left where they were` : ''}`)
-              
+            const result = await runTransfer(action === 'copy' ? 'copy' : 'move', paths, selectedDrive)
+            if (result) {
               setSelected(new Set())
-              if (action === 'cut' && !result?.cancelled) {
+              if (action === 'cut' && !result.cancelled) {
                 clipboardPathsRef.current = []
                 clipboardActionRef.current = null
               }
-            } catch (err) {
-              console.error(err)
-              setToastMsg('File transfer failed')
-            } finally {
-              setIoProgress(null)
             }
           }
         }
@@ -3059,7 +3199,7 @@ export default function App(): React.JSX.Element {
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [selected, selectedDrive])
+  }, [selected, selectedDrive, runTransfer])
 
   // Custom Trash Operations
   // Out of Trash at once; back into the gallery (in its proper place, which
@@ -3068,7 +3208,7 @@ export default function App(): React.JSX.Element {
     setTrashedFiles((prev) => prev.filter((f) => f.path !== file.path))
     setTrashCount((c) => Math.max(0, c - 1))
     try {
-      const res = (await window.electron.ipcRenderer.invoke('restore-files', [{ path: file.path, volumeId: file.volume_id }])) as {
+      const res = (await window.api.restoreFiles([{ path: file.path, volumeId: file.volume_id }])) as {
         failed?: string[]
       }
       if (res?.failed?.length) setToastMsg(`Could not restore "${file.name}" - it is still in Trash`)
@@ -3169,6 +3309,8 @@ export default function App(): React.JSX.Element {
               { id: 'places', label: 'Places Map', icon: <MapIcon size={14} /> },
               { id: 'events', label: 'Events', icon: <Compass size={14} /> },
               { id: 'favourites', label: 'Favourites', icon: <Star size={14} /> },
+              { id: 'duplicates', label: 'Duplicates', icon: <Copy size={14} /> },
+              { id: 'diskusage', label: 'Disk usage', icon: <ChartPie size={14} /> },
               { id: 'trash', label: 'Trash', icon: <Trash2 size={14} /> },
               { id: 'settings', label: 'Settings', icon: <Settings size={14} /> }
             ].map(item => (
@@ -3240,7 +3382,7 @@ export default function App(): React.JSX.Element {
                 >
                   <ArrowLeft size={12} color="#e11d2e" />
                   <span>
-                    <span style={{ color: '#ffffff' }}>{selectedDrive === ALL_DRIVES ? 'All Drives' : selectedDrive}</span> · <span style={{ color: '#e11d2e' }}>{activeNav}</span>
+                    <span style={{ color: '#ffffff' }}>{selectedDrive === ALL_DRIVES ? 'All Drives' : selectedDrive}</span> · <span style={{ color: '#e11d2e' }}>{activeNav === 'diskusage' ? 'disk usage' : activeNav}</span>
                   </span>
                 </div>
               ) : (
@@ -3324,14 +3466,34 @@ export default function App(): React.JSX.Element {
               <GlassSelect
                 label="Grouping"
                 value={groupBy}
-                onChange={(v) => { setGroupBy(v as never); setScrollToTopNonce((n) => n + 1) }}
+                onChange={(v) => {
+                  if (v === groupBy) return
+                  captureAnchor('file')
+                  setGroupBy(v as never)
+                }}
                 options={[
                   { value: 'day', label: 'Group by Day' },
                   { value: 'month', label: 'Group by Month' },
                   { value: 'year', label: 'Group by Year' },
                   { value: 'location', label: 'Group by Location' },
-                  { value: 'favorites', label: 'Group by Favorites' }
+                  { value: 'favorites', label: 'Group by Favorites' },
+                  { value: 'none', label: 'No grouping' }
                 ]}
+              />
+            )}
+
+            {/* Sort: what orders the files inside each group. */}
+            {selectedDrive && isGalleryPage && (activeView === 'Grid' || activeView === 'Timeline') && activeNav !== 'trash' && (
+              <GlassSelect
+                label="Sort"
+                value={sortKey}
+                onChange={(v) => {
+                  if (v === sortKey) return
+                  // A new sort is about the start of a group, not one photo in it.
+                  captureAnchor('group')
+                  setSortKey(v)
+                }}
+                options={SORT_OPTIONS}
               />
             )}
 
@@ -3349,25 +3511,49 @@ export default function App(): React.JSX.Element {
               />
             )}
 
+            {/* The folder the gallery is limited to: its name opens it among its folders. */}
+            {activeNav === 'all' && browseFolder && !showFolders && (
+              <div className="fold-chip">
+                <button type="button" onClick={() => setActiveView('Folders')} title={browseFolder}>
+                  <FolderOpen size={13} aria-hidden="true" />
+                  {browseFolder.slice(0, -1).split('\\').pop()}
+                </button>
+                <button type="button" aria-label="Show every folder" title="Show every folder" onClick={() => setBrowseFolder(null)}>
+                  <X size={13} aria-hidden="true" />
+                </button>
+              </div>
+            )}
+
             {/* Views selector tab */}
             {isGalleryPage && activeNav !== 'trash' && (
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                 <div style={{ display: 'flex', gap: '2px', background: 'var(--app-surface, var(--app-surface, #111113))', borderRadius: '4px', padding: '2px', border: '1px solid rgba(255,255,255,0.04)' }}>
-                  {['Grid', 'Timeline', 'Years'].map(v => (
+                  {(activeNav === 'all' ? ['Grid', 'Timeline', 'Years', 'Folders'] : ['Grid', 'Timeline', 'Years']).map(v => (
                     <div key={v} onClick={() => setActiveView(v)} style={{ padding: '3px 10px', borderRadius: '3px', cursor: 'pointer', fontSize: '10px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px', background: activeView === v ? '#1e1e24' : 'transparent', color: activeView === v ? '#ffffff' : 'var(--app-fg-dim, #8a8a8f)', transition: 'all 0.15s ease' }}>{v}</div>
                   ))}
                 </div>
               </div>
             )}
-            <FullscreenToggle on={appFullscreen} onToggle={toggleAppFullscreen} />
+            <WindowControls on={appFullscreen} onToggle={toggleAppFullscreen} />
           </div>
         )}
-        {/* The drive page has no top bar, so the toggle floats in the same corner. */}
+        {/* The drive page has no top bar, so the controls float in the same corner. */}
         {!selectedDrive && !lightbox && (
-          <FullscreenToggle on={appFullscreen} onToggle={toggleAppFullscreen} floating />
+          <WindowControls on={appFullscreen} onToggle={toggleAppFullscreen} floating />
         )}
 
         {/* Isolated Scroll Content Area */}
+        {showFolders && libraryQuery ? (
+          <FoldersPage
+            query={libraryQuery}
+            folder={browseFolder}
+            onBrowse={setBrowseFolder}
+            onShowFiles={(f) => {
+              setBrowseFolder(f)
+              setActiveView('Grid')
+            }}
+          />
+        ) : (
         <MainContentArea
           favRecords={favRecords}
           activeNav={activeNav}
@@ -3413,14 +3599,16 @@ export default function App(): React.JSX.Element {
           onDragStart={handleDragStart}
           setActiveView={setActiveView}
           onTileSizeCommit={handleGridTileSizeCommit}
-          scrollToTopNonce={scrollToTopNonce}
           onGridZoomOutBeyond={handleGridZoomOutBeyond}
           onGridZoomInBeyond={handleGridZoomInBeyond}
-          visibleKeyRefProp={visibleKeyRef}
-          pendingGroupAnchorRef={pendingGroupAnchorRef}
+          anchorTarget={library.anchorTarget}
+          anchorProbeRef={anchorProbeRef}
           thumbVersion={thumbVersion}
           hoverPreviewsEnabled={hoverPreviewsEnabled}
           onHoverPreviewsChange={handleHoverPreviewsChange}
+          deleteMode={deleteMode}
+          onDeleteModeChange={handleDeleteModeChange}
+          onTrashFiles={trashDuplicateFiles}
           aiSearchButtonEnabled={aiSearchButtonEnabled}
           onAiSearchButtonChange={handleAiSearchButtonChange}
           startFullscreen={startFullscreen}
@@ -3434,6 +3622,7 @@ export default function App(): React.JSX.Element {
           onReconcile={handleReconcile}
           onCancelScan={handleCancelScan}
         />
+        )}
 
         {/* Status bar - only rendered after a drive is selected */}
         {selectedDrive && (
@@ -3829,7 +4018,8 @@ export default function App(): React.JSX.Element {
         </div>
       )}
 
-      <UpdateNotice busy={!!ioProgress || !!lightbox} />
+      <UpdateNotice busy={!!transfer || !!lightbox} />
+      <StartupSheets />
       <DropOverlay onDropPaths={handleDroppedPaths} />
 
       {/* Floating toast notification */}
@@ -3850,43 +4040,8 @@ export default function App(): React.JSX.Element {
         </div>
       )}
 
-      {/* Floating copy/move I/O progress window overlay */}
-      {ioProgress && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.85)', zIndex: 9999, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '16px' }}>
-          <div className="cred-glass" style={{ width: '90%', maxWidth: '400px', padding: '24px 32px', borderRadius: '4px', display: 'flex', flexDirection: 'column', gap: '16px', boxShadow: 'none' }}>
-            <div style={{ fontSize: '13px', fontWeight: 700, color: '#e11d2e', textTransform: 'uppercase', letterSpacing: '1.5px' }}>
-              {ioProgress.completed === ioProgress.total ? 'Processing Complete' : 'Transferring Files...'}
-            </div>
-            <div style={{ fontSize: '10px', color: 'var(--app-fg-dim, #8a8a8f)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textTransform: 'uppercase' }}>
-              {ioProgress.currentFile}
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', fontWeight: 700 }}>
-              <span style={{ color: 'var(--app-fg-dim, #8a8a8f)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Progress:</span>
-              <span style={{ color: 'var(--app-fg, #f2f2f0)' }}>{ioProgress.completed} / {ioProgress.total}</span>
-            </div>
-            <div style={{ width: '100%', height: '4px', background: 'var(--app-surface, var(--app-surface, #111114))', overflow: 'hidden' }}>
-              <div style={{ width: `${(ioProgress.completed / ioProgress.total) * 100}%`, height: '100%', background: '#e11d2e', transition: 'width 0.15s ease' }} />
-            </div>
-            {/* Stops after the file in hand: nothing is ever left half-written. */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
-              <span style={{ fontSize: '11px', color: 'var(--app-fg-dim, #8a8a8f)' }}>
-                {transferStopping ? 'Stopping after this file…' : 'Files not reached stay where they are.'}
-              </span>
-              <button
-                type="button"
-                className="df-button"
-                disabled={transferStopping || ioProgress.completed >= ioProgress.total}
-                onClick={() => {
-                  setTransferStopping(true)
-                  void window.api.fsCancelTransfer()
-                }}
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Copy/move progress, then its outcome, from the main process's own events. */}
+      {transfer && <TransferProgress key={transfer.id} job={transfer} onClose={closeTransfer} />}
 
       {/* Single File Soft Trash Confirm Modal */}
       {fileToDelete && (
@@ -3924,7 +4079,7 @@ export default function App(): React.JSX.Element {
               Move this file to Trash?
             </div>
             <div style={{ fontSize: '11px', color: 'var(--app-fg-dim, #8a8a8f)', lineHeight: 1.5 }}>
-              The file "{fileToDelete.name}" will be moved to DiskFrame Trash. It will be permanently deleted after 30 days.
+              The file "{fileToDelete.name}" will be moved to DiskFrame Trash, where you can restore it for 30 days.
             </div>
             <div style={{ display: 'flex', gap: '12px', justifyContent: 'center', marginTop: '8px' }}>
               <button
@@ -3993,7 +4148,7 @@ export default function App(): React.JSX.Element {
               Move selected files to Trash?
             </div>
             <div style={{ fontSize: '11px', color: 'var(--app-fg-dim, #8a8a8f)', lineHeight: 1.5 }}>
-              Are you sure you want to move the {selected.size} selected files to Trash? They will be permanently deleted after 30 days.
+              Are you sure you want to move the {selected.size} selected files to Trash? You can restore them from Trash for 30 days.
             </div>
             <div style={{ display: 'flex', gap: '12px', justifyContent: 'center', marginTop: '8px' }}>
               <button
@@ -4059,10 +4214,12 @@ export default function App(): React.JSX.Element {
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', fontSize: '16px', fontWeight: 700, color: '#e11d2e', textTransform: 'uppercase', letterSpacing: '1px' }}>
-              <AlertTriangle size={18} /> Permanent Deletion
+              <AlertTriangle size={18} /> {deleteMode === 'permanent' ? 'Permanent Deletion' : 'Delete from Trash'}
             </div>
             <div style={{ fontSize: '11px', color: 'var(--app-fg-dim, #8a8a8f)', lineHeight: 1.5 }}>
-              Are you sure you want to permanently delete "{fileToDeletePermanently.name}"? This will move the file to the OS Recycle Bin.
+              {deleteMode === 'permanent'
+                ? `"${fileToDeletePermanently.name}" will be deleted permanently. It will not go to the Recycle Bin and cannot be undone.`
+                : `"${fileToDeletePermanently.name}" will be moved to the Windows Recycle Bin.`}
             </div>
             <div style={{ display: 'flex', gap: '12px', justifyContent: 'center', marginTop: '8px' }}>
               <button
@@ -4075,8 +4232,13 @@ export default function App(): React.JSX.Element {
               <button
                 onClick={async () => {
                   try {
-                    const res = await window.electron.ipcRenderer.invoke('delete-files-permanently', [{ path: fileToDeletePermanently.path, volumeId: fileToDeletePermanently.volume_id }])
-                    if (res?.failed?.length) setToastMsg(`Could not delete "${fileToDeletePermanently.name}" - it is still in Trash (drive offline, or it has no Recycle Bin)`)
+                    const res = await window.api.deleteFilesPermanently([{ path: fileToDeletePermanently.path, volumeId: fileToDeletePermanently.volume_id }])
+                    if (res?.failed?.length)
+                      setToastMsg(
+                        deleteMode === 'permanent'
+                          ? `Could not delete "${fileToDeletePermanently.name}" - it is still in Trash (drive offline, or the file is in use)`
+                          : `Could not delete "${fileToDeletePermanently.name}" - it is still in Trash (drive offline, or it has no Recycle Bin)`
+                      )
                     refreshTrash()
                   } catch (err) {
                     console.error(err)
@@ -4094,7 +4256,7 @@ export default function App(): React.JSX.Element {
                   padding: '10px'
                 }}
               >
-                Delete Forever
+                {deleteMode === 'permanent' ? 'Delete Forever' : 'Move to Recycle Bin'}
               </button>
             </div>
           </div>
@@ -4138,7 +4300,9 @@ export default function App(): React.JSX.Element {
               <AlertTriangle size={18} /> Empty Trash Bin
             </div>
             <div style={{ fontSize: '11px', color: 'var(--app-fg-dim, #8a8a8f)', lineHeight: 1.5 }}>
-              Are you sure you want to permanently delete all {trashCount} items in the trash? This will move the files physically to the OS Recycle Bin.
+              {deleteMode === 'permanent'
+                ? `${trashCount === 1 ? 'The 1 item' : `All ${trashCount} items`} in Trash will be deleted permanently. Nothing goes to the Recycle Bin and this cannot be undone.`
+                : `${trashCount === 1 ? 'The 1 item' : `All ${trashCount} items`} in Trash will be moved to the Windows Recycle Bin.`}
             </div>
             <div style={{ display: 'flex', gap: '12px', justifyContent: 'center', marginTop: '8px' }}>
               <button
@@ -4152,8 +4316,11 @@ export default function App(): React.JSX.Element {
                 onClick={async () => {
                   try {
                     if (currentDriveRef.current) {
-                      const res = await window.electron.ipcRenderer.invoke('empty-trash', currentDriveRef.current)
-                      if (res?.left) setToastMsg(`${res.left} item${res.left > 1 ? 's' : ''} could not be sent to the Recycle Bin and ${res.left > 1 ? 'are' : 'is'} still in Trash`)
+                      const res = await window.api.emptyTrash(currentDriveRef.current)
+                      if (res?.left)
+                        setToastMsg(
+                          `${res.left} item${res.left > 1 ? 's' : ''} could not be ${deleteMode === 'permanent' ? 'deleted' : 'sent to the Recycle Bin'} and ${res.left > 1 ? 'are' : 'is'} still in Trash`
+                        )
                     }
                     refreshTrash()
                   } catch (err) {

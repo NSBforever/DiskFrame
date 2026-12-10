@@ -1,9 +1,19 @@
-import { ElectronAPI } from '@electron-toolkit/preload'
 import type { UpdateMode, UpdateState } from '../main/updateState'
 import type { CalendarStatus, DayFile, EventDetail, EventsList, LinkOp } from '../main/calendarTypes'
 import type { CollectionCard, CollectionKind, CollectionStatus, FileRef } from '../main/collections'
 import type { DiscoveryPrefs } from '../main/discovery'
 import type { DriveScope } from '../main/driveScope'
+import type { PublishedRelease } from '../main/releaseHistory'
+import type { FEATURES } from '../main/analytics'
+import type { DuNode } from '../main/treemap'
+
+type Feature = (typeof FEATURES)[number]
+interface PrivacyState {
+  analytics: boolean | null
+  crashes: boolean | null
+  hasId: boolean
+  available: boolean
+}
 
 interface DriveScopeInfo {
   scope: DriveScope
@@ -18,6 +28,19 @@ interface DriveScopeInfo {
     mountedLetter: string | null
     included: boolean
   }[]
+}
+
+/** Windows' answer to a safe-eject plan or request (see src/main/ejectPolicy.ts). */
+interface EjectAnswer {
+  ok: boolean
+  error: string
+  /** Every letter on the device; all of them go together. */
+  letters: string[]
+  deviceName: string | null
+  vetoType: number
+  /** Why not, in words; empty on success. */
+  message: string
+  hint: string
 }
 
 interface DriveInfo {
@@ -59,13 +82,15 @@ type LibraryQueryLike = {
   search: string
   groupBy: string
   order: string
+  sort?: string
   /** Optional geographic box, used by the map and the place panel. */
   bbox?: { minLat: number; maxLat: number; minLng: number; maxLng: number } | null
+  /** Folder view: only files under this folder. */
+  folder?: string | null
 }
 
 declare global {
   interface Window {
-    electron: ElectronAPI
     api: {
       getDrives: () => void
       getDriveFileCounts: () => Promise<Record<string, number>>
@@ -84,6 +109,45 @@ declare global {
       reconcileDrive: (drivePath: string) => void
       /** Stops an in-flight drive scan. Rows already found are kept. */
       cancelScan: (drivePath: string) => Promise<{ cancelled: boolean }>
+      /** Which device a safe eject of this letter would stop, and what it would interrupt. Changes nothing. */
+      ejectPlan: (letter: string) => Promise<EjectAnswer & { blocking: string | null; stops: string[] }>
+      /** Safely ejects the device the last ejectPlan resolved. ok only when Windows confirmed it. */
+      ejectDrive: (letter: string) => Promise<EjectAnswer>
+      /** An eject of these letters is starting: anything showing their files must let go. */
+      onDriveEjecting: (callback: (data: { letters: string[] }) => void) => () => void
+      rescanDrive: (drivePath: string) => void
+      revealFile: (filePath: string) => void
+      getTrashedFiles: (drivePath: string) => Promise<ScannedFile[]>
+      getTrashCount: (drivePath: string) => Promise<number>
+      /** Moves to DiskFrame's Trash (a row flag; nothing on disk moves). */
+      trashFiles: (refs: unknown[]) => Promise<{ success?: string[]; failed?: string[] }>
+      restoreFiles: (refs: unknown[]) => Promise<{ success?: string[]; failed?: string[] }>
+      /** To the Windows Recycle Bin (fixed disks only), or deleted outright when
+       *  Settings > Deleting files says so (see recycleBin.ts). */
+      deleteFilesPermanently: (refs: unknown[]) => Promise<{ success?: string[]; failed?: string[] }>
+      emptyTrash: (drivePath: string) => Promise<{ success: boolean; count: number; left: number }>
+      /** Groups of byte-identical files (ScannedFile rows), or why there are none. */
+      findDuplicates: (drivePath: string) => Promise<{ groups?: any[][]; error?: string; cancelled?: boolean }>
+      cancelDuplicates: () => Promise<boolean>
+      onDuplicatesProgress: (cb: (p: { done: number; total: number; bytes: number }) => void) => () => void
+      diskUsageScan: (drivePath: string) => Promise<{ ok?: boolean; error?: string; cancelled?: boolean }>
+      /** A slice of the last walk of this drive at `path`, or null (no walk, or the folder is gone). */
+      diskUsageView: (
+        drivePath: string,
+        path: string[]
+      ) => Promise<{
+        node: DuNode
+        path: string[]
+        /** Bytes the whole walk found on the drive. */
+        total: number
+        files: number
+        denied: number
+        capacity?: number
+        free?: number
+        at: number
+      } | null>
+      cancelDiskUsage: () => Promise<boolean>
+      onDiskUsageProgress: (cb: (p: { files: number; bytes: number; dir: string; used: number }) => void) => () => void
       onDriveOpened: (
         callback: (data: {
           drive: string
@@ -93,7 +157,13 @@ declare global {
         }) => void
       ) => () => void
       getFiles: (drivePath: string) => void
-      librarySummary: (query: LibraryQueryLike) => Promise<{
+      /** Folder view: subfolders one level below query.folder (see libraryQuery.FolderChild). */
+      libraryFolders: (query: LibraryQueryLike) => Promise<import('../main/libraryQuery').FolderChild[]>
+      librarySummary: (
+        query: LibraryQueryLike,
+        /** A file to locate in the result (see galleryAnchor.ts). */
+        anchor?: { path: string; volumeId: string | null } | null
+      ) => Promise<{
         total: number
         groups: {
           key: string
@@ -109,6 +179,8 @@ declare global {
          * cannot end up resident at two indices while discovery is committing.
          */
         version: string
+        /** With an anchor: its row in this ordering, -1 when the result does not hold it. */
+        anchorIndex?: number
       }>
       /** Folders the index expects that are not on the drive right now. */
       listUnresolvedRoots: (drive: string) => Promise<{
@@ -238,10 +310,18 @@ declare global {
         callback: (data: { inputPath: string; secs: number; totalSecs?: number }) => void
       ) => () => void
       onTranscodeError: (callback: (data: { inputPath: string }) => void) => () => void
-      fsCopyPaste: (filePaths: string[], destDrive: string, destDir?: string) => Promise<{ success: string[]; failed: { path: string; error: string }[]; cancelled: number }>
-      fsCutPaste: (filePaths: string[], destDrive: string, destDir?: string) => Promise<{ success: string[]; failed: { path: string; error: string }[]; cancelled: number }>
+      fsCopyPaste: (
+        filePaths: string[],
+        destDrive: string,
+        destDir?: string
+      ) => Promise<import('../main/transferProgress').TransferResult>
+      fsCutPaste: (
+        filePaths: string[],
+        destDrive: string,
+        destDir?: string
+      ) => Promise<import('../main/transferProgress').TransferResult>
       onFsIoProgress: (
-        callback: (data: { completed: number; total: number; currentFile: string }) => void
+        callback: (data: import('../main/transferProgress').TransferEvent) => void
       ) => () => void
       getVideoPlayInfo: (
         filePath: string,
@@ -252,6 +332,8 @@ declare global {
       setTileSize: (size: number) => Promise<void>
       getViewOrder: () => Promise<'default' | 'reverse'>
       setViewOrder: (order: 'default' | 'reverse') => Promise<void>
+      getDeleteMode: () => Promise<'recycle' | 'permanent'>
+      setDeleteMode: (mode: 'recycle' | 'permanent') => Promise<'recycle' | 'permanent'>
       getHoverPreviews: () => Promise<boolean>
       setHoverPreviews: (enabled: boolean) => Promise<void>
       onSyncFinished?: (
@@ -259,6 +341,8 @@ declare global {
       ) => () => void
       getWindowFullscreen: () => Promise<boolean>
       setWindowFullscreen: (on: boolean) => Promise<boolean>
+      minimizeWindow: () => Promise<void>
+      closeWindow: () => Promise<void>
       setViewerFullscreen: (on: boolean | null) => Promise<boolean>
       onWindowFullscreenChanged: (cb: (on: boolean) => void) => () => void
       getStartFullscreen: () => Promise<boolean>
@@ -271,7 +355,14 @@ declare global {
       downloadUpdate: () => Promise<UpdateState>
       installUpdate: () => Promise<{ ok: boolean; reason?: 'busy' | 'not-ready' | 'unsupported' }>
       openReleaseNotes: () => Promise<void>
+      releaseHistory: () => Promise<{ installed: string; latest: string | null; releases: PublishedRelease[]; fromCache: boolean }>
+      whatsNew: () => Promise<PublishedRelease | null>
+      privacyGet: () => Promise<PrivacyState>
+      privacySet: (p: { analytics?: boolean; crashes?: boolean; resetId?: boolean }) => Promise<PrivacyState>
+      trackFeature: (name: Feature) => void
       fsCancelTransfer: () => Promise<boolean>
+      fsPauseTransfer: (paused: boolean) => Promise<boolean>
+      fsTransferNotice: () => Promise<string | null>
       getAiSearchButton: () => Promise<boolean>
       setAiSearchButton: (enabled: boolean) => Promise<void>
       setOverlayMeta: (meta: { name?: string; isFav?: boolean; toast?: string; show?: boolean; hasPrev?: boolean; hasNext?: boolean; fullscreen?: boolean; info?: boolean }) => void
@@ -314,6 +405,17 @@ declare global {
           volumeMatches: boolean | null
         }[]
       >
+      getAudioTags: (
+        filePath: string,
+        volumeId?: string | null
+      ) => Promise<{
+        title: string | null
+        artist: string | null
+        album: string | null
+        year: string | null
+        durationSec: number | null
+        hasArtwork: boolean
+      } | null>
       mediaStatus: (filePath: string, volumeId?: string | null) => Promise<{
         status: 'ok' | 'drive-offline' | 'volume-mismatch' | 'folder-missing' | 'no-access' | 'missing'
         volumeKnown: boolean
@@ -332,6 +434,7 @@ declare global {
       sendMpvCommand: (command: string, args: any[]) => void
       resizeMpv: (bounds: { left: number; top: number; width: number; height: number }) => void
       closeMpv: () => void
+      holdMpv: (hidden: boolean) => void
       onMpvPropertyChange: (callback: (data: { name: string; value: any }) => void) => () => void
       onMpvSessionLost: (callback: () => void) => () => void
       onMpvError: (callback: (data: { error: string }) => void) => () => void

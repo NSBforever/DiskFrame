@@ -112,6 +112,25 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | 'timeout'> {
   })
 }
 
+/**
+ * Letters being safely ejected right now. While a letter is in here DiskFrame
+ * opens nothing on it - no probe, watcher, reconcile, scan, thumbnail, preview
+ * or playback - because any handle of ours makes Windows veto the removal.
+ * Checked by the one place each of those goes through (see driveEject.ts).
+ */
+const ejectBlocked = new Set<string>()
+export function setEjectBlocked(letters: string[], on: boolean): void {
+  for (const l of letters) {
+    const k = l.slice(0, 2).toUpperCase()
+    if (on) ejectBlocked.add(k)
+    else ejectBlocked.delete(k)
+  }
+}
+/** Whether this letter, or the drive of this path, is being ejected. */
+export function isEjectBlocked(pathOrLetter: string): boolean {
+  return ejectBlocked.size > 0 && ejectBlocked.has(String(pathOrLetter).slice(0, 2).toUpperCase())
+}
+
 /** Last answer per letter, so a device that is slow to respond keeps its card
  *  (with the figures it last reported) instead of flickering out of the list. */
 const lastProbe = new Map<string, ProbedDrive | null>()
@@ -122,6 +141,8 @@ const probing = new Map<string, Promise<ProbedDrive | null>>()
 function probeLetter(letter: string): Promise<ProbedDrive | null> {
   const running = probing.get(letter)
   if (running) return running
+  // Even a stat of the root is an open handle that would veto the eject.
+  if (isEjectBlocked(letter)) return Promise.resolve(lastProbe.get(letter) ?? null)
   const root = `${letter}\\`
   const p = (async (): Promise<ProbedDrive | null> => {
     try {

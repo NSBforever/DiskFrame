@@ -6,7 +6,8 @@
  *   exif-offset  EXIF DateTimeOriginal + OffsetTimeOriginal: an exact instant
  *   exif         DateTimeOriginal without an offset, read as this machine's
  *                local time (right unless the photo was taken in another zone)
- *   quicktime    a video's creation_time (UTC by the spec; some cameras lie)
+ *   quicktime    a video's capture time (videoCaptureTime): Apple's
+ *                creationdate when present, else creation_time
  *   birthtime    file creation time, used when it is EARLIER than mtime
  *   mtime        file modification time (copies keep it, so it usually beats
  *                birthtime, which a copy resets) - the scan's default
@@ -56,4 +57,42 @@ export function wallAtOffset(localWall: Date, offsetMin: number): Date {
 export function fsEarliest(mtimeMs: number, birthtimeMs: number | null | undefined): { ms: number; source: 'birthtime' | 'mtime' } {
   if (typeof birthtimeMs === 'number' && birthtimeMs > 0 && birthtimeMs < mtimeMs - 2000) return { ms: birthtimeMs, source: 'birthtime' }
   return { ms: mtimeMs, source: 'mtime' }
+}
+
+const DAY_MS = 86_400_000
+const APPLE_DATE = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)(Z|[+-]\d\d:?\d\d)$/
+
+/**
+ * A video's capture time from its ffprobe tags.
+ *
+ * QuickTime's creation_time is when the FILE was made. On an iPhone video
+ * that iOS transcoded while transferring it to a PC ("Automatic" transfer),
+ * or exported from Photos, that is the transfer day - 1,825 videos in the
+ * owner's catalogue were filed days or years from the photos taken with
+ * them, which read as "DiskFrame skipped these files". Apple keeps the real
+ * moment, with its zone, in com.apple.quicktime.creationdate, so that wins.
+ *
+ * Without it, a creation_time a day or more after the file was last written
+ * is software stamping an export, not a camera (a recording cannot start
+ * after it stopped being written); null lets the caller fall back to the
+ * filesystem dates. Hours are tolerated: some cameras write local time as UTC.
+ */
+export function videoCaptureTime(
+  formatTags: Record<string, string> | undefined,
+  streamTags: Record<string, string> | undefined,
+  mtimeMs: number | null
+): { date: Date; offsetMin: number | null } | null {
+  const apple = APPLE_DATE.exec(formatTags?.['com.apple.quicktime.creationdate'] ?? '')
+  if (apple) {
+    const offsetMin = apple[2] === 'Z' ? null : parseExifOffset(apple[2])
+    const date = new Date(Date.parse(apple[1] + 'Z') - (offsetMin ?? 0) * 60_000)
+    if (!isNaN(date.getTime()) && (apple[2] === 'Z' || offsetMin !== null))
+      return { date, offsetMin }
+  }
+  const raw = formatTags?.creation_time || streamTags?.creation_time
+  if (!raw) return null
+  const date = new Date(raw)
+  if (isNaN(date.getTime())) return null
+  if (mtimeMs !== null && date.getTime() > mtimeMs + DAY_MS) return null
+  return { date, offsetMin: null }
 }

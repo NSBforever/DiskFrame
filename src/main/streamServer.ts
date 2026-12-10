@@ -3,6 +3,7 @@ import * as fs from 'fs'
 import { extname } from 'path'
 import { spawn, ChildProcess } from 'child_process'
 import ffmpegStaticPath from 'ffmpeg-static'
+import { parseAudioTags, type AudioTags } from './audioTags'
 
 function resolveFfmpeg(): string {
   try {
@@ -75,6 +76,37 @@ export function killActiveStream(): void {
     } catch {}
     activeProcess = null
   }
+}
+
+/** Tags and length of a music file, for the viewer. null when ffprobe cannot read it. */
+export function readAudioTags(filePath: string): Promise<AudioTags | null> {
+  return new Promise((resolve) => {
+    const p = spawn(
+      ffprobeExe,
+      ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filePath],
+      {
+        windowsHide: true
+      }
+    )
+    let out = ''
+    const timer = setTimeout(() => p.kill('SIGKILL'), 10_000)
+    p.stdout.on('data', (chunk) => {
+      if (out.length < 4_000_000) out += chunk.toString()
+    })
+    p.on('error', () => {
+      clearTimeout(timer)
+      resolve(null)
+    })
+    p.on('close', (code) => {
+      clearTimeout(timer)
+      if (code !== 0) return resolve(null)
+      try {
+        resolve(parseAudioTags(JSON.parse(out)))
+      } catch {
+        resolve(null)
+      }
+    })
+  })
 }
 
 export async function probeMedia(filePath: string): Promise<MediaProbeResult> {

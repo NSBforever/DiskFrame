@@ -17,7 +17,7 @@ export interface AboutConnectProps {
   buildCommit: string | null
 }
 
-const REPO_URL = 'https://github.com/NSBforever/DiskFrame'
+const REPO_URL = 'https://github.com/NSBforever/DiskFrame-releases'
 
 export default function AboutConnect({
   version,

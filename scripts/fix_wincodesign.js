@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { execSync } from 'child_process';
 
-const cacheDir = 'C:\\Users\\nagir\\AppData\\Local\\electron-builder\\Cache\\winCodeSign';
+const cacheDir = path.join(process.env.LOCALAPPDATA, 'electron-builder', 'Cache', 'winCodeSign');
 const targetFolder = path.join(cacheDir, 'winCodeSign-2.6.0');
 const zBin = path.join(process.cwd(), 'node_modules', '7zip-bin', 'win', 'x64', '7za.exe');
 

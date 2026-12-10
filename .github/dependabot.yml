@@ -1,0 +1,12 @@
+# The workflows pin every action to a commit SHA (workflowSecurity.test.ts).
+# Pins do not move on their own, so Dependabot proposes the update as a PR,
+# with the new SHA and version comment, for a person to review and merge.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']

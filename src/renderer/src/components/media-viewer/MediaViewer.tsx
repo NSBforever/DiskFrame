@@ -18,7 +18,7 @@ import {
   type Box
 } from '../../../../main/viewerGeometry'
 import { mediaUrl } from '../../../../main/mediaUrl'
-import { videoExts } from '../../../../main/validation'
+import { audioExts, videoExts } from '../../../../main/validation'
 
 const photoExts = ['.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif']
 
@@ -183,6 +183,19 @@ const MediaViewer: React.FC<MediaViewerProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [controlsVisible, setControlsVisible] = useState(true)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
+  // While the delete question is up, nothing else in the viewer acts: Escape
+  // answers it, and arrows or overlay buttons cannot move the viewer to
+  // another file underneath it (Confirm would then trash that one instead).
+  const showDeleteConfirmRef = useRef(false)
+  showDeleteConfirmRef.current = showDeleteConfirm
+  const deleteTargetRef = useRef<ScannedFile | null>(null)
+  // The video window always sits above this page, so the question would be
+  // asked behind it: step the video aside while it is up.
+  useEffect(() => {
+    if (!showDeleteConfirm || !isVideo) return
+    window.api.holdMpv?.(true)
+    return () => window.api.holdMpv?.(false)
+  }, [showDeleteConfirm, isVideo])
 
   // ── Open / close transition ──
   //
@@ -600,6 +613,7 @@ const MediaViewer: React.FC<MediaViewerProps> = ({
   useEffect(() => {
     if (!window.api.onOverlayAction) return
     return window.api.onOverlayAction((action: string) => {
+      if (showDeleteConfirmRef.current && !action.startsWith('key:Escape')) return
       if (action === 'prev') return handlePrev()
       if (action === 'next') return handleNext()
       if (action === 'fullscreen') return handleToggleFullscreen()
@@ -669,6 +683,11 @@ const MediaViewer: React.FC<MediaViewerProps> = ({
   // that same action rather than requiring a second press.
   useEffect(() => {
     const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && showDeleteConfirmRef.current) {
+        setShowDeleteConfirm(false)
+        e.preventDefault()
+        return
+      }
       if (e.key === 'Escape' && showHelpRef.current) {
         setShowHelp(false)
         e.preventDefault()
@@ -702,7 +721,7 @@ const MediaViewer: React.FC<MediaViewerProps> = ({
     onZoomReset: reset,
     onActualSize: isPhoto ? () => handleActualSize() : undefined,
     onToggleFullscreen: handleToggleFullscreen,
-    isOpen: true
+    isOpen: !showDeleteConfirm
   })
 
   const handleRotateLeft = () => {
@@ -747,6 +766,7 @@ const MediaViewer: React.FC<MediaViewerProps> = ({
   }
 
   const handleDelete = () => {
+    deleteTargetRef.current = file
     setShowDeleteConfirm(true)
   }
 
@@ -755,7 +775,10 @@ const MediaViewer: React.FC<MediaViewerProps> = ({
   // grid's menu, multi-select and here. A failure is reported there too.
   const confirmDelete = (): void => {
     setShowDeleteConfirm(false)
-    onDelete(file)
+    // The file the question was asked about, whatever is on screen now.
+    const target = deleteTargetRef.current ?? file
+    deleteTargetRef.current = null
+    onDelete(target)
   }
 
   // On the viewer's root, not the stage: a press on the picture captures the
@@ -878,7 +901,8 @@ const MediaViewer: React.FC<MediaViewerProps> = ({
           the overlay inside the mpv window - this one is never visible there. */}
       {chromeOn && !isTheatre && (
         <MediaViewerToolbar
-          isVideo={isVideo}
+          // No zoom, rotate or flip for a song (its cover is not the file).
+          isVideo={isVideo || audioExts.includes(file.ext.toLowerCase())}
           fileName={file.name}
           filePath={file.path}
           isFav={isFav}
@@ -1194,7 +1218,8 @@ const MediaViewer: React.FC<MediaViewerProps> = ({
               Move this file to Trash?
             </div>
             <div style={{ fontSize: '12px', color: 'var(--app-fg-dim, #8a8a8f)', lineHeight: 1.5 }}>
-              The file "{file.name}" will be moved to DiskFrame Trash. It will be permanently deleted after 30 days.
+              The file "{file.name}" will be moved to DiskFrame Trash, where you can restore it for
+              30 days.
             </div>
             <div style={{ display: 'flex', gap: '12px', justifyContent: 'center', marginTop: '8px' }}>
               <button

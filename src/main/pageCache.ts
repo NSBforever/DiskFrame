@@ -133,11 +133,32 @@ export function removeResidentRows<R extends { path: string; ext: string }, G ex
   return { pages: nextPages, groups: nextGroups.filter((g) => g.count > 0), removed: removedAt.length }
 }
 
-export function reconcileCacheVersion<T>(
+/**
+ * Moves the page cache to the catalogue version a page just arrived with.
+ *
+ * Resident pages read against another version may overlap the new one (one
+ * file at two indices), so they leave the resident set. They used to simply
+ * vanish - and nothing asked for them again, because the grid only requests
+ * pages when its visible range changes. While background work kept moving the
+ * version (a reconcile of a reorganised drive, a date backfill), every arriving
+ * page emptied the others and a whole drive sat on blank skeleton tiles.
+ *
+ * Now the outgoing pages inside the wanted window become a fallback the grid
+ * may draw until their fresh copies arrive, and the caller is told to request
+ * every page of that window again.
+ */
+export function rollCacheVersion<T>(
   pages: Map<number, T>,
+  stale: Map<number, T>,
   held: string | null,
-  incoming: string
-): string {
-  if (held !== null && held !== incoming) pages.clear()
-  return incoming
+  incoming: string,
+  want: { first: number; last: number }
+): { version: string; refetch: number[] } {
+  if (held === null || held === incoming) return { version: incoming, refetch: [] }
+  for (const [p, rows] of pages) stale.set(p, rows)
+  pages.clear()
+  for (const p of [...stale.keys()]) if (p < want.first || p > want.last) stale.delete(p)
+  const refetch: number[] = []
+  for (let p = want.first; p <= want.last; p++) refetch.push(p)
+  return { version: incoming, refetch }
 }
