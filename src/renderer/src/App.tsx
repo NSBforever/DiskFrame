@@ -118,7 +118,7 @@ import { CalendarSettings } from './components/CalendarSettings'
 import { AddToCollectionDialog, EventsSection } from './components/Events'
 import { DriveScopeChip } from './components/AllDrives'
 import { ALL_DRIVES_KEY as ALL_DRIVES } from '../../main/libraryQuery'
-import AboutConnect from './components/AboutConnect'
+import AboutConnect, { SupportCard } from './components/AboutConnect'
 import DuplicatesPage from './components/Duplicates'
 import DiskUsagePage from './components/DiskUsage'
 import FoldersPage from './components/Folders'
@@ -1598,6 +1598,7 @@ const MainContentArea: React.FC<{
                   />
                 </SettingRow>
               </SettingsCard>
+              <SupportCard />
             </div>
 
             <div className="settings-col">

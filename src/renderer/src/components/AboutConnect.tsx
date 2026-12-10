@@ -1,7 +1,7 @@
 import React from 'react'
-import { CircleHelp, ExternalLink, Heart, Info } from 'lucide-react'
+import { CircleHelp, Coffee, ExternalLink, Heart, Info } from 'lucide-react'
 import diskframeIcon from '../assets/diskframe-icon.png'
-import { SettingsCard, SettingsFacts } from './SettingsCard'
+import { SettingsCard, SettingRow, SettingsFacts } from './SettingsCard'
 import './AboutConnect.css'
 
 /**
@@ -18,6 +18,35 @@ export interface AboutConnectProps {
 }
 
 const REPO_URL = 'https://github.com/NSBforever/DiskFrame-releases'
+const COFFEE_URL = 'https://buymeacoffee.com/nsbforever'
+
+/** Settings > Support: a link to the developer's Buy Me a Coffee page. */
+export function SupportCard(): React.JSX.Element {
+  return (
+    <SettingsCard
+      id="support"
+      icon={<Coffee size={16} />}
+      title="Support DiskFrame"
+      description="DiskFrame is free, with no ads, made by one developer."
+    >
+      <SettingRow
+        label="Buy me a coffee"
+        hint="If DiskFrame saves you time, a coffee helps keep it going."
+      >
+        <a
+          className="df-button about-link"
+          href={COFFEE_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <Coffee size={14} aria-hidden="true" />
+          Buy me a coffee
+          <ExternalLink size={11} className="about-link-ext" aria-hidden="true" />
+        </a>
+      </SettingRow>
+    </SettingsCard>
+  )
+}
 
 export default function AboutConnect({
   version,
