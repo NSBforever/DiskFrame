@@ -72,6 +72,25 @@ export interface LibraryQuery {
    * ordering and pagination for free instead of a parallel code path.
    */
   bbox?: MapBounds | null
+  /**
+   * Folder view: only files under this folder, at any depth. A path prefix
+   * ending in a backslash ("C:\Users\me\Pictures\"), taken from the
+   * catalogue's own paths, so it matches them exactly.
+   */
+  folder?: string | null
+}
+
+/** One entry of a folder: a subfolder (name) or the files directly in it (name ''). */
+export interface FolderChild {
+  name: string
+  /** Files under it, at any depth, that pass the query's filters. */
+  n: number
+  photos: number
+  videos: number
+  /** The newest file with a thumbnail (else the newest photo, else the newest file). */
+  cover: string
+  cover_thumb: string | null
+  cover_volume: string | null
 }
 
 export const PHOTO_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.heic']
@@ -208,7 +227,43 @@ export function buildWhere(q: LibraryQuery): { sql: string; params: unknown[] } 
     )
   }
 
+  if (q.folder) {
+    clauses.push('substr(path, 1, ?) = ?')
+    params.push(q.folder.length, q.folder)
+  }
+
   return { sql: clauses.join(' AND '), params }
+}
+
+/**
+ * The first level below `q.folder` (the drive's root when it has none): one
+ * row per subfolder, with counts at any depth and a cover, plus a row named ''
+ * for files directly in the folder. For All Drives with no folder the first
+ * level is the drive letters themselves.
+ * ponytail: scans every row under the folder per call (~100s of ms at 200k
+ * files, on the library worker); keep a folder table if it shows.
+ */
+export function folderChildrenSql(q: LibraryQuery): { sql: string; params: unknown[] } {
+  const folder = q.folder || (isAllDrives(q) ? '' : `${q.drive}\\`)
+  const w = buildWhere({ ...q, folder })
+  const photo = inList('ext', PHOTO_EXTS)
+  const video = inList('ext', VIDEO_EXTS)
+  const sql = `
+    WITH r AS (
+      SELECT path, ext, thumb, volume_id, date, substr(path, ?) AS rest FROM files WHERE ${w.sql}
+    ), s AS (
+      SELECT *, CASE WHEN instr(rest, '\\') > 0 THEN substr(rest, 1, instr(rest, '\\') - 1) ELSE '' END AS name FROM r
+    ), c AS (
+      SELECT name, COUNT(*) AS n, SUM(${photo.sql}) AS photos, SUM(${video.sql}) AS videos FROM s GROUP BY name
+    ), cov AS (
+      SELECT name, path, thumb, volume_id, ROW_NUMBER() OVER (
+        PARTITION BY name ORDER BY (thumb IS NOT NULL) DESC, (${photo.sql}) DESC, date DESC
+      ) AS rn FROM s
+    )
+    SELECT c.name, c.n, c.photos, c.videos, cov.path AS cover, cov.thumb AS cover_thumb, cov.volume_id AS cover_volume
+    FROM c JOIN cov ON cov.name = c.name AND cov.rn = 1
+    ORDER BY c.name = '', c.name COLLATE NOCASE`
+  return { sql, params: [folder.length + 1, ...w.params, ...photo.params, ...video.params, ...photo.params] }
 }
 
 /**

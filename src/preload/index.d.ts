@@ -84,6 +84,8 @@ type LibraryQueryLike = {
   sort?: string
   /** Optional geographic box, used by the map and the place panel. */
   bbox?: { minLat: number; maxLat: number; minLng: number; maxLng: number } | null
+  /** Folder view: only files under this folder. */
+  folder?: string | null
 }
 
 declare global {
@@ -136,6 +138,8 @@ declare global {
         }) => void
       ) => () => void
       getFiles: (drivePath: string) => void
+      /** Folder view: subfolders one level below query.folder (see libraryQuery.FolderChild). */
+      libraryFolders: (query: LibraryQueryLike) => Promise<import('../main/libraryQuery').FolderChild[]>
       librarySummary: (
         query: LibraryQueryLike,
         /** A file to locate in the result (see galleryAnchor.ts). */

@@ -25,6 +25,8 @@ import {
   clusterThumbsSql,
   clusterCellSize,
   MAX_CLUSTERS,
+  folderChildrenSql,
+  type FolderChild,
   type LibraryQuery
 } from './libraryQuery.ts'
 
@@ -82,7 +84,7 @@ export interface MapCluster {
 const MAX_CACHED = 4
 
 const queryKey = (q: LibraryQuery): string =>
-  JSON.stringify([q.drive, q.volumeId, q.volumeIds ?? null, q.nav, q.search, q.groupBy, q.order, q.sort ?? 'date', q.bbox ?? null])
+  JSON.stringify([q.drive, q.volumeId, q.volumeIds ?? null, q.nav, q.search, q.groupBy, q.order, q.sort ?? 'date', q.bbox ?? null, q.folder ?? null])
 
 export class LibraryReads {
   private orderings = new Map<string, { version: string; ids: number[] }>()
@@ -216,6 +218,12 @@ export class LibraryReads {
 
   /** Catalogued files per folder for one volume (one sample path each) - a few
    *  hundred groups instead of every row, for the missing-folder check. */
+  /** Folder view: the subfolders (and loose files) one level below q.folder. */
+  folderChildren(q: LibraryQuery): FolderChild[] {
+    const s = folderChildrenSql(q)
+    return this.db.prepare(s.sql).all(...s.params) as FolderChild[]
+  }
+
   folders(volumeId: string): { folder: string; count: number; sample: string }[] {
     const byFolder = new Map<string, { folder: string; count: number; sample: string }>()
     for (const { path } of this.db
