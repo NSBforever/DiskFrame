@@ -50,7 +50,8 @@ export default defineConfig(({ command }) => ({
           heicWorker: resolve('src/main/heicWorker.ts'),
           libraryWorker: resolve('src/main/libraryWorker.ts'),
           ffmpegWorker: resolve('src/main/ffmpegWorker.ts'),
-          duplicatesWorker: resolve('src/main/duplicatesWorker.ts')
+          duplicatesWorker: resolve('src/main/duplicatesWorker.ts'),
+          diskUsageWorker: resolve('src/main/diskUsageWorker.ts')
         }
       }
     }

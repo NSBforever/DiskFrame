@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { Check, Copy, Loader2, Trash2 } from 'lucide-react'
 import { Virtuoso } from 'react-virtuoso'
 import { ALL_DRIVES_KEY } from '../../../main/libraryQuery'
+import { formatBytes as formatSize } from '../../../main/treemap'
 import type { ScannedFile } from '../App'
 import type { RenderTile } from './Events'
 import './Duplicates.css'
@@ -15,18 +16,6 @@ import './Duplicates.css'
  */
 
 const keyOf = (f: ScannedFile): string => `${f.volume_id ?? ''}|${f.path}`
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  const units = ['KB', 'MB', 'GB', 'TB']
-  let v = bytes / 1024
-  let i = 0
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024
-    i++
-  }
-  return `${v >= 100 ? Math.round(v) : v.toFixed(1)} ${units[i]}`
-}
 
 /** The copy kept by default: the oldest file, then the shortest path (usually the original's folder). */
 function defaultKeeper(group: ScannedFile[]): ScannedFile {
