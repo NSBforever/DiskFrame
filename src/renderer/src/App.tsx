@@ -119,6 +119,7 @@ import { AddToCollectionDialog, EventsSection } from './components/Events'
 import { DriveScopeChip } from './components/AllDrives'
 import { ALL_DRIVES_KEY as ALL_DRIVES } from '../../main/libraryQuery'
 import AboutConnect from './components/AboutConnect'
+import DuplicatesPage from './components/Duplicates'
 import GlassSelect from './components/GlassSelect'
 import { UpdateNotice, UpdateSettings } from './components/Updates'
 import { PrivacySettings, StartupSheets } from './components/ReleaseAndPrivacy'
@@ -232,6 +233,8 @@ export interface ScannedFile {
   name: string
   ext: string
   size: number
+  /** Modified time (ms) when last indexed; rows from SELECT * carry it. */
+  mtime?: number | null
   date: string
   year: string
   month: string
@@ -675,6 +678,8 @@ const MainContentArea: React.FC<{
   onHoverPreviewsChange: (enabled: boolean) => void
   deleteMode: 'recycle' | 'permanent'
   onDeleteModeChange: (mode: 'recycle' | 'permanent') => void
+  /** Duplicates: sends these files to DiskFrame Trash, the same way the gallery does. */
+  onTrashFiles: (files: ScannedFile[]) => Promise<void>
   aiSearchButtonEnabled: boolean
   onAiSearchButtonChange: (enabled: boolean) => void
   startFullscreen: boolean
@@ -749,6 +754,7 @@ const MainContentArea: React.FC<{
   onHoverPreviewsChange,
   deleteMode,
   onDeleteModeChange,
+  onTrashFiles,
   aiSearchButtonEnabled,
   onAiSearchButtonChange,
   startFullscreen,
@@ -1256,6 +1262,30 @@ const MainContentArea: React.FC<{
       <EventsSection
         drive={selectedDrive}
         onOpenSettings={onOpenSettings}
+        renderTile={(f: ScannedFile, list: ScannedFile[], size: number) => (
+          <FileTile
+            file={f}
+            thumbKey={f.thumb}
+            onOpen={(file, e) => handleTileOpen(file, list, e)}
+            onFav={handleFav}
+            isFav={favourites.has(f.path)}
+            isSelected={false}
+            onSelect={() => {}}
+            onContextMenu={(file, e) => handleTileContextMenu(file, list, e)}
+            tileSize={size}
+          />
+        )}
+      />
+    )
+  }
+
+  // Duplicates: a page of its own, like Events. Its tiles are the gallery's, so
+  // a copy opens, favourites and right-clicks exactly as it does there.
+  if (activeNav === 'duplicates' && selectedDrive) {
+    return (
+      <DuplicatesPage
+        drive={selectedDrive}
+        onTrash={onTrashFiles}
         renderTile={(f: ScannedFile, list: ScannedFile[], size: number) => (
           <FileTile
             file={f}
@@ -1850,7 +1880,8 @@ export default function App(): React.JSX.Element {
   // query nor loses which filter the user was browsing.
   const [galleryNav, setGalleryNav] = useState('all')
   useEffect(() => {
-    if (activeNav !== 'settings' && activeNav !== 'map' && activeNav !== 'events') setGalleryNav(activeNav)
+    if (activeNav !== 'settings' && activeNav !== 'map' && activeNav !== 'events' && activeNav !== 'duplicates')
+      setGalleryNav(activeNav)
   }, [activeNav])
   const [hoverPreviewsEnabled, setHoverPreviewsEnabled] = useState(
     () => localStorage.getItem('diskframe-hover-previews') !== 'off'
@@ -2638,7 +2669,8 @@ export default function App(): React.JSX.Element {
   // Settings is its own page: grouping, sorting, the view tabs, gallery
   // search, Index Folder, the date ruler, the action circle and the
   // gallery footer all belong to the library, not to it.
-  const isGalleryPage = activeNav !== 'settings' && activeNav !== 'map' && activeNav !== 'events'
+  const isGalleryPage =
+    activeNav !== 'settings' && activeNav !== 'map' && activeNav !== 'events' && activeNav !== 'duplicates'
   const formatGroupKey = useMemo(() => makeGroupFormatter(groupBy), [groupBy])
   patchLibraryThumbRef.current = library.patchThumb
 
@@ -2678,6 +2710,7 @@ export default function App(): React.JSX.Element {
       { id: 'map', label: 'Map', icon: <MapIcon size={18} />, isActive: activeNav === 'map', onClick: () => setActiveNav('map') },
       { id: 'events', label: 'Events', icon: <Compass size={18} />, isActive: activeNav === 'events', onClick: () => setActiveNav('events') },
       { id: 'favourites', label: 'Favourites', icon: <Star size={18} />, isActive: activeNav === 'favourites', badge: favCount, onClick: () => setActiveNav('favourites') },
+      { id: 'duplicates', label: 'Duplicates', icon: <Copy size={18} />, isActive: activeNav === 'duplicates', onClick: () => setActiveNav('duplicates') },
       { id: 'trash', label: 'Trash', icon: <Trash2 size={18} />, isActive: activeNav === 'trash', badge: trashCount, onClick: () => setActiveNav('trash') },
       { id: 'settings', label: 'Settings', icon: <Settings size={18} />, isActive: activeNav === 'settings', onClick: () => setActiveNav('settings') }
     ],
@@ -2954,6 +2987,11 @@ export default function App(): React.JSX.Element {
   // The viewer's trash button.
   const handleFileDeleted = useCallback(
     (file: ScannedFile): void => void trashFiles([{ path: file.path, volumeId: file.volume_id }]),
+    [trashFiles]
+  )
+  // Duplicates' "Move to Trash".
+  const trashDuplicateFiles = useCallback(
+    (files: ScannedFile[]): Promise<void> => trashFiles(files.map((f) => ({ path: f.path, volumeId: f.volume_id }))),
     [trashFiles]
   )
 
@@ -3237,6 +3275,7 @@ export default function App(): React.JSX.Element {
               { id: 'places', label: 'Places Map', icon: <MapIcon size={14} /> },
               { id: 'events', label: 'Events', icon: <Compass size={14} /> },
               { id: 'favourites', label: 'Favourites', icon: <Star size={14} /> },
+              { id: 'duplicates', label: 'Duplicates', icon: <Copy size={14} /> },
               { id: 'trash', label: 'Trash', icon: <Trash2 size={14} /> },
               { id: 'settings', label: 'Settings', icon: <Settings size={14} /> }
             ].map(item => (
@@ -3510,6 +3549,7 @@ export default function App(): React.JSX.Element {
           onHoverPreviewsChange={handleHoverPreviewsChange}
           deleteMode={deleteMode}
           onDeleteModeChange={handleDeleteModeChange}
+          onTrashFiles={trashDuplicateFiles}
           aiSearchButtonEnabled={aiSearchButtonEnabled}
           onAiSearchButtonChange={handleAiSearchButtonChange}
           startFullscreen={startFullscreen}

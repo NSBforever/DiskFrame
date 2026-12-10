@@ -123,6 +123,10 @@ declare global {
        *  Settings > Deleting files says so (see recycleBin.ts). */
       deleteFilesPermanently: (refs: unknown[]) => Promise<{ success?: string[]; failed?: string[] }>
       emptyTrash: (drivePath: string) => Promise<{ success: boolean; count: number; left: number }>
+      /** Groups of byte-identical files (ScannedFile rows), or why there are none. */
+      findDuplicates: (drivePath: string) => Promise<{ groups?: any[][]; error?: string; cancelled?: boolean }>
+      cancelDuplicates: () => Promise<boolean>
+      onDuplicatesProgress: (cb: (p: { done: number; total: number; bytes: number }) => void) => () => void
       onDriveOpened: (
         callback: (data: {
           drive: string

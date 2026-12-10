@@ -42,6 +42,16 @@ const api = {
   restoreFiles: (refs: unknown[]) => ipcRenderer.invoke('restore-files', refs),
   deleteFilesPermanently: (refs: unknown[]) => ipcRenderer.invoke('delete-files-permanently', refs),
   emptyTrash: (drive: string) => ipcRenderer.invoke('empty-trash', drive),
+  /** Exact duplicates among the drive's (or All Drives') indexed files. */
+  findDuplicates: (drive: string) => ipcRenderer.invoke('find-duplicates', drive),
+  cancelDuplicates: () => ipcRenderer.invoke('cancel-duplicates'),
+  onDuplicatesProgress: (cb: (p: { done: number; total: number; bytes: number }) => void) => {
+    const listener = (_e: unknown, p: { done: number; total: number; bytes: number }): void => cb(p)
+    ipcRenderer.on('duplicates-progress', listener)
+    return () => {
+      ipcRenderer.removeListener('duplicates-progress', listener)
+    }
+  },
   onDriveOpened: (
     cb: (d: { drive: string; indexed: number; needsInitialScan: boolean; identityUnresolved: boolean }) => void
   ) => {

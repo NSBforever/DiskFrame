@@ -1,5 +1,6 @@
 import { app, shell, BrowserWindow, ipcMain, protocol, crashReporter, Menu, dialog, powerMonitor, nativeImage, net } from 'electron'
 import { join, basename, extname } from 'path'
+import { Worker } from 'worker_threads'
 import { spawn, execFile } from 'child_process'
 import * as fs from 'fs'
 import { fileResponse } from './mediaRange'
@@ -106,7 +107,9 @@ import {
   setDiscoveryPrefs,
   getIndexedVolumes,
   catalogueDb,
-  catalogueDbPath
+  catalogueDbPath,
+  filesByIdGroups,
+  saveFileHashes
 } from './scanner'
 import type { LibraryQuery } from './libraryQuery'
 import { getMapClusters, getCatalogueVersion } from './scanner'
@@ -1828,6 +1831,43 @@ app.whenReady().then(() => {
   ipcMain.handle('get-trash-count', async (_event, drivePath: unknown) =>
     (await volumesFor(drivePath)).reduce((n, v) => n + getTrashCount(v), 0)
   )
+
+  // ── DUPLICATES ── (duplicatesWorker.ts; one search at a time, a new one replaces it)
+  let duplicatesWorker: Worker | null = null
+  ipcMain.handle('find-duplicates', async (event, drivePath: unknown) => {
+    void duplicatesWorker?.terminate()
+    const letters: Record<string, string> = {}
+    for (const v of await volumesFor(drivePath)) {
+      const l = mountedLetterOf(v)
+      if (l) letters[v] = l
+    }
+    const w = new Worker(join(__dirname, 'duplicatesWorker.js'), { workerData: { dbPath: catalogueDbPath, letters } })
+    duplicatesWorker = w
+    return new Promise((resolve) => {
+      w.on('message', (m: { type: string; groups?: number[][]; hashes?: [number, string][]; message?: string }) => {
+        if (m.type === 'progress') {
+          if (!event.sender.isDestroyed()) event.sender.send('duplicates-progress', m)
+        } else if (m.type === 'done') {
+          saveFileHashes(m.hashes ?? [])
+          resolve({ groups: filesByIdGroups(m.groups ?? []) })
+          void w.terminate()
+        } else if (m.type === 'error') {
+          diag('duplicates', `search failed: ${m.message}`)
+          resolve({ error: m.message })
+        }
+      })
+      w.on('error', (e) => resolve({ error: e.message }))
+      // Terminated before 'done': the user cancelled or a new search replaced this one.
+      w.on('exit', () => {
+        if (duplicatesWorker === w) duplicatesWorker = null
+        resolve({ cancelled: true })
+      })
+    })
+  })
+  ipcMain.handle('cancel-duplicates', () => {
+    void duplicatesWorker?.terminate()
+    return true
+  })
 
   // ── SKIP CONFIRM PREF ──
   ipcMain.handle('get-skip-confirm', () => getSkipConfirm())
