@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Copy, Loader2, Trash2 } from 'lucide-react'
 import { Virtuoso } from 'react-virtuoso'
 import { ALL_DRIVES_KEY } from '../../../main/libraryQuery'
@@ -34,10 +34,7 @@ function folderOf(p: string): string {
   return [parts[0], '…', ...parts.slice(-2)].join('\\')
 }
 
-/** Results survive leaving the page; a new search, or Trash, replaces them. */
-const lastResults = new Map<string, ScannedFile[][]>()
-
-type Status = 'idle' | 'running' | 'done' | 'error'
+type Status = 'loading' | 'idle' | 'done' | 'error'
 
 /** Tiles shown per set until "Show all"; the hidden copies still count and are still marked. */
 const SHOWN = 12
@@ -51,48 +48,68 @@ export default function DuplicatesPage({
   renderTile: RenderTile
   onTrash: (files: ScannedFile[]) => Promise<void>
 }): React.JSX.Element {
-  const cached = lastResults.get(drive)
-  const [status, setStatus] = useState<Status>(cached ? 'done' : 'idle')
-  const [groups, setGroups] = useState<ScannedFile[][]>(cached ?? [])
-  const [marked, setMarked] = useState<Set<string>>(() => markExtras(cached ?? []))
+  // Results live in the main process (saved across restarts); a search keeps
+  // running there when this page closes, and the page joins it on returning.
+  const [status, setStatus] = useState<Status>('loading')
+  const [running, setRunning] = useState(false)
+  const [groups, setGroups] = useState<ScannedFile[][]>([])
+  const [marked, setMarked] = useState<Set<string>>(new Set())
   const [progress, setProgress] = useState({ done: 0, total: 0, bytes: 0 })
   const [error, setError] = useState('')
   const [trashing, setTrashing] = useState(false)
   // A set of thousands (a camera's identical test clips) shows its first tiles until opened.
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
 
-  const show = useCallback(
-    (next: ScannedFile[][]) => {
-      next.sort((a, b) => b[0].size * (b.length - 1) - a[0].size * (a.length - 1))
-      lastResults.set(drive, next)
-      setGroups(next)
-      setMarked(markExtras(next))
-    },
-    [drive]
-  )
+  const show = useCallback((next: ScannedFile[][]) => {
+    next.sort((a, b) => b[0].size * (b.length - 1) - a[0].size * (a.length - 1))
+    setGroups(next)
+    setMarked(markExtras(next))
+  }, [])
 
+  // Set false when the page closes or the drive changes, so a search finishing
+  // later does not update a page that has moved on.
+  const live = useRef({ drive, on: true })
+
+  // Starts a search, or joins the one already running for this drive.
   const find = useCallback(async () => {
-    setStatus('running')
+    const me = live.current
+    setRunning(true)
     setError('')
-    setProgress({ done: 0, total: 0, bytes: 0 })
-    const off = window.api.onDuplicatesProgress(setProgress)
-    try {
-      const r = await window.api.findDuplicates(drive)
-      if (r.cancelled) setStatus(lastResults.has(drive) ? 'done' : 'idle')
-      else if (r.error) {
-        setError(r.error)
-        setStatus('error')
-      } else {
-        show((r.groups ?? []) as ScannedFile[][])
-        setStatus('done')
-      }
-    } finally {
-      off()
+    const r = await window.api.findDuplicates(drive)
+    if (!me.on) return
+    setRunning(false)
+    if (r.cancelled) setStatus((s) => (s === 'done' ? 'done' : 'idle'))
+    else if (r.error) {
+      setError(r.error)
+      setStatus('error')
+    } else {
+      show((r.groups ?? []) as ScannedFile[][])
+      setStatus('done')
     }
   }, [drive, show])
 
-  // Leaving the page (or switching drive) stops a search in progress.
-  useEffect(() => () => void window.api.cancelDuplicates(), [drive])
+  useEffect(() => {
+    const me = { drive, on: true }
+    live.current = me
+    setStatus('loading')
+    setRunning(false)
+    setGroups([])
+    setProgress({ done: 0, total: 0, bytes: 0 })
+    const off = window.api.onDuplicatesProgress((p) => {
+      if (p.drive === drive) setProgress(p)
+    })
+    void window.api.duplicatesState(drive).then((s) => {
+      if (!me.on) return
+      if (s?.groups) show(s.groups as ScannedFile[][])
+      setStatus(s?.groups ? 'done' : 'idle')
+      if (s?.progress) setProgress(s.progress)
+      if (s?.running) void find()
+    })
+    return () => {
+      me.on = false
+      off()
+    }
+  }, [drive, find, show])
 
   const toggle = (f: ScannedFile, group: ScannedFile[]): void => {
     setMarked((prev) => {
@@ -135,8 +152,8 @@ export default function DuplicatesPage({
           </p>
         </div>
         <div className="dup-actions">
-          {status === 'running' ? (
-            <button className="df-button" onClick={() => void window.api.cancelDuplicates()}>
+          {running ? (
+            <button className="df-button" onClick={() => void window.api.cancelDuplicates(drive)}>
               Cancel
             </button>
           ) : (
@@ -162,7 +179,7 @@ export default function DuplicatesPage({
         </div>
       </header>
 
-      {status === 'running' && (
+      {running && (
         <div className="dup-progress" role="status">
           <div className="dup-bar">
             <div style={{ width: `${pct}%` }} />
@@ -177,7 +194,7 @@ export default function DuplicatesPage({
 
       {status === 'error' && <p className="dup-empty">The search stopped: {error}</p>}
 
-      {status === 'idle' && (
+      {status === 'idle' && !running && (
         <div className="dup-empty">
           <Copy size={44} aria-hidden="true" />
           <p>Find files stored more than once, to free up space.</p>
