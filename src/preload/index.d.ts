@@ -128,8 +128,15 @@ declare global {
       emptyTrash: (drivePath: string) => Promise<{ success: boolean; count: number; left: number }>
       /** Groups of byte-identical files (ScannedFile rows), or why there are none. */
       findDuplicates: (drivePath: string) => Promise<{ groups?: any[][]; error?: string; cancelled?: boolean }>
-      cancelDuplicates: () => Promise<boolean>
-      onDuplicatesProgress: (cb: (p: { done: number; total: number; bytes: number }) => void) => () => void
+      /** The saved result of the drive's last search, and whether one is running now (also in the background). */
+      duplicatesState: (drivePath: string) => Promise<{
+        running: boolean
+        progress?: { done: number; total: number; bytes: number }
+        at?: number
+        groups?: unknown[][]
+      } | null>
+      cancelDuplicates: (drivePath: string) => Promise<boolean>
+      onDuplicatesProgress: (cb: (p: { drive: string; done: number; total: number; bytes: number }) => void) => () => void
       diskUsageScan: (drivePath: string) => Promise<{ ok?: boolean; error?: string; cancelled?: boolean }>
       /** A slice of the last walk of this drive at `path`, or null (no walk, or the folder is gone). */
       diskUsageView: (
@@ -146,8 +153,13 @@ declare global {
         free?: number
         at: number
       } | null>
-      cancelDiskUsage: () => Promise<boolean>
-      onDiskUsageProgress: (cb: (p: { files: number; bytes: number; dir: string; used: number }) => void) => () => void
+      /** Whether a walk of the drive is running now (also in the background), and how far it got. */
+      diskUsageState: (drivePath: string) => Promise<{
+        running: boolean
+        progress?: { files: number; bytes: number; dir: string; used: number }
+      } | null>
+      cancelDiskUsage: (drivePath: string) => Promise<boolean>
+      onDiskUsageProgress: (cb: (p: { drive: string; files: number; bytes: number; dir: string; used: number }) => void) => () => void
       onDriveOpened: (
         callback: (data: {
           drive: string

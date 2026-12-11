@@ -44,9 +44,10 @@ const api = {
   emptyTrash: (drive: string) => ipcRenderer.invoke('empty-trash', drive),
   /** Exact duplicates among the drive's (or All Drives') indexed files. */
   findDuplicates: (drive: string) => ipcRenderer.invoke('find-duplicates', drive),
-  cancelDuplicates: () => ipcRenderer.invoke('cancel-duplicates'),
-  onDuplicatesProgress: (cb: (p: { done: number; total: number; bytes: number }) => void) => {
-    const listener = (_e: unknown, p: { done: number; total: number; bytes: number }): void => cb(p)
+  duplicatesState: (drive: string) => ipcRenderer.invoke('duplicates-state', drive),
+  cancelDuplicates: (drive: string) => ipcRenderer.invoke('cancel-duplicates', drive),
+  onDuplicatesProgress: (cb: (p: { drive: string; done: number; total: number; bytes: number }) => void) => {
+    const listener = (_e: unknown, p: { drive: string; done: number; total: number; bytes: number }): void => cb(p)
     ipcRenderer.on('duplicates-progress', listener)
     return () => {
       ipcRenderer.removeListener('duplicates-progress', listener)
@@ -55,9 +56,10 @@ const api = {
   /** Disk usage: walks the whole drive (sizes only), then serves slices of the tree. */
   diskUsageScan: (drive: string) => ipcRenderer.invoke('disk-usage-scan', drive),
   diskUsageView: (drive: string, path: string[]) => ipcRenderer.invoke('disk-usage-view', drive, path),
-  cancelDiskUsage: () => ipcRenderer.invoke('cancel-disk-usage'),
-  onDiskUsageProgress: (cb: (p: { files: number; bytes: number; dir: string; used: number }) => void) => {
-    const listener = (_e: unknown, p: { files: number; bytes: number; dir: string; used: number }): void => cb(p)
+  diskUsageState: (drive: string) => ipcRenderer.invoke('disk-usage-state', drive),
+  cancelDiskUsage: (drive: string) => ipcRenderer.invoke('cancel-disk-usage', drive),
+  onDiskUsageProgress: (cb: (p: { drive: string; files: number; bytes: number; dir: string; used: number }) => void) => {
+    const listener = (_e: unknown, p: { drive: string; files: number; bytes: number; dir: string; used: number }): void => cb(p)
     ipcRenderer.on('disk-usage-progress', listener)
     return () => {
       ipcRenderer.removeListener('disk-usage-progress', listener)

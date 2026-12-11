@@ -63,9 +63,16 @@ function ago(at: number): string {
   return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`
 }
 
+/** Remounted for each drive, so a drive's page starts fresh. */
 export default function DiskUsagePage({ drive }: { drive: string }): React.JSX.Element {
+  return <DriveUsage key={drive} drive={drive} />
+}
+
+function DriveUsage({ drive }: { drive: string }): React.JSX.Element {
   const root = drive.slice(0, 2).toUpperCase()
-  const [status, setStatus] = useState<'loading' | 'idle' | 'running' | 'done' | 'error'>('loading')
+  const [status, setStatus] = useState<'loading' | 'idle' | 'done' | 'error'>('loading')
+  // A walk keeps running in the main process when this page closes; the page joins it on returning.
+  const [running, setRunning] = useState(false)
   const [view, setView] = useState<View | null>(null)
   const [progress, setProgress] = useState({ files: 0, bytes: 0, dir: '', used: 0 })
   const [error, setError] = useState('')
@@ -73,12 +80,21 @@ export default function DiskUsagePage({ drive }: { drive: string }): React.JSX.E
   const mapRef = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ w: 0, h: 0 })
 
+  // Set false when the page closes or the drive changes, so a walk finishing
+  // later does not update a page that has moved on.
+  const live = useRef({ on: true })
+  // The folder on show, so a walk that finishes stays in it.
+  const shownPath = useRef<string[]>([])
+
   // The folder at `path` of the last walk; its root if the folder has gone; idle if there was no walk.
   const open = useCallback(
     async (path: string[]) => {
+      const me = live.current
       const v =
         (await window.api.diskUsageView(root, path)) ??
         (path.length ? await window.api.diskUsageView(root, []) : null)
+      if (!me.on) return
+      shownPath.current = v?.path ?? []
       setHover(null)
       setView(v)
       setStatus(v ? 'done' : 'idle')
@@ -86,28 +102,38 @@ export default function DiskUsagePage({ drive }: { drive: string }): React.JSX.E
     [root]
   )
 
-  useEffect(() => {
-    setStatus('loading')
-    void open([])
-    // Leaving the page (or switching drive) stops a walk in progress.
-    return () => void window.api.cancelDiskUsage()
-  }, [open])
-
-  const scan = async (): Promise<void> => {
-    setStatus('running')
+  // Starts a walk, or joins the one already running for this drive.
+  const scan = useCallback(async () => {
+    const me = live.current
+    setRunning(true)
     setError('')
-    setProgress({ files: 0, bytes: 0, dir: '', used: 0 })
-    const off = window.api.onDiskUsageProgress(setProgress)
-    try {
-      const r = await window.api.diskUsageScan(root)
-      if (r.error) {
-        setError(r.error)
-        setStatus('error')
-      } else await open(r.cancelled ? (view?.path ?? []) : [])
-    } finally {
+    const r = await window.api.diskUsageScan(root)
+    if (!me.on) return
+    setRunning(false)
+    if (r.error) {
+      setError(r.error)
+      setStatus('error')
+    } else await open(shownPath.current)
+  }, [root, open])
+
+  useEffect(() => {
+    const me = { on: true }
+    live.current = me
+    const off = window.api.onDiskUsageProgress((p) => {
+      if (p.drive === root) setProgress(p)
+    })
+    void (async () => {
+      await open([])
+      const s = await window.api.diskUsageState(root)
+      if (!me.on) return
+      if (s?.progress) setProgress(s.progress)
+      if (s?.running) void scan()
+    })()
+    return () => {
+      me.on = false
       off()
     }
-  }
+  }, [root, open, scan])
 
   useLayoutEffect(() => {
     const el = mapRef.current
@@ -195,8 +221,8 @@ export default function DiskUsagePage({ drive }: { drive: string }): React.JSX.E
           </p>
         </div>
         <div className="du-actions">
-          {status === 'running' ? (
-            <button className="df-button" onClick={() => void window.api.cancelDiskUsage()}>
+          {running ? (
+            <button className="df-button" onClick={() => void window.api.cancelDiskUsage(root)}>
               Cancel
             </button>
           ) : (
@@ -213,7 +239,7 @@ export default function DiskUsagePage({ drive }: { drive: string }): React.JSX.E
         </div>
       </header>
 
-      {status === 'running' && (
+      {running && (
         <div className="du-progress" role="status">
           <div className="du-bar">
             <div style={{ width: `${pct}%` }} />
@@ -231,13 +257,13 @@ export default function DiskUsagePage({ drive }: { drive: string }): React.JSX.E
 
       {status === 'error' && <p className="du-empty">The scan stopped: {error}</p>}
 
-      {status === 'idle' && (
+      {status === 'idle' && !running && (
         <div className="du-empty">
           <HardDrive size={44} aria-hidden="true" />
           <p>See which folders and files take up the space on {root}.</p>
           <p className="du-hint">
             Every folder on the drive is listed, so a system drive with millions of files takes a
-            few minutes. Nothing is stored; scan again to refresh.
+            few minutes. The result is kept, and refreshed each time DiskFrame starts.
           </p>
         </div>
       )}

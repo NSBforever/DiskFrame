@@ -3,6 +3,8 @@ import { join, basename, extname } from 'path'
 import { Worker } from 'worker_threads'
 import { spawn, execFile } from 'child_process'
 import * as fs from 'fs'
+import { promisify } from 'util'
+import * as zlib from 'zlib'
 import { fileResponse } from './mediaRange'
 import { mediaUrl, mediaUrlPath, mediaUrlVolume } from './mediaUrl'
 import { initUpdates } from './updater'
@@ -115,6 +117,7 @@ import {
 import type { LibraryQuery } from './libraryQuery'
 import type { DuResult } from './diskUsage'
 import { duView, findNode } from './treemap'
+import { ScanQueue } from './scanQueue'
 import { getMapClusters, getCatalogueVersion, setPlaceLocation, restoreFileLocation, getFileLocation } from './scanner'
 import { parseLocationTarget } from './locationFix'
 
@@ -1879,80 +1882,190 @@ app.whenReady().then(() => {
     (await volumesFor(drivePath)).reduce((n, v) => n + getTrashCount(v), 0)
   )
 
-  // ── DUPLICATES ── (duplicatesWorker.ts; one search at a time, a new one replaces it)
-  let duplicatesWorker: Worker | null = null
-  ipcMain.handle('find-duplicates', async (event, drivePath: unknown) => {
-    void duplicatesWorker?.terminate()
-    const letters: Record<string, string> = {}
-    for (const v of await volumesFor(drivePath)) {
-      const l = mountedLetterOf(v)
-      if (l) letters[v] = l
+  // ── BACKGROUND SCANS ── (duplicates and disk usage). Each kind runs through a
+  // ScanQueue, so leaving the page never stops a scan. The last result of each
+  // drive is saved, shown at once (also after a restart) and refreshed in the
+  // background when the app starts (refreshScansOnStart).
+  const toRenderer = (channel: string, payload: unknown): void => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload)
+  }
+  /** A drive key: a letter, or All Drives. */
+  const scanKey = (raw: unknown): string | null => (raw === ALL_DRIVES_KEY ? ALL_DRIVES_KEY : normalizeDrive(raw))
+  const sameVolumes = (a: string[], b: string[]): boolean => a.length > 0 && a.join('|') === b.join('|')
+  const writeJsonAtomic = (path: string, data: unknown): void => {
+    try {
+      fs.writeFileSync(`${path}.tmp`, JSON.stringify(data))
+      fs.renameSync(`${path}.tmp`, path)
+    } catch (err) {
+      diag('scans', `could not save ${path}: ${err}`)
     }
-    const w = new Worker(join(__dirname, 'duplicatesWorker.js'), { workerData: { dbPath: catalogueDbPath, letters } })
-    duplicatesWorker = w
-    return new Promise((resolve) => {
-      w.on('message', (m: { type: string; groups?: number[][]; hashes?: [number, string][]; message?: string }) => {
-        if (m.type === 'progress') {
-          if (!event.sender.isDestroyed()) event.sender.send('duplicates-progress', m)
-        } else if (m.type === 'done') {
-          saveFileHashes(m.hashes ?? [])
-          resolve({ groups: filesByIdGroups(m.groups ?? []) })
-          void w.terminate()
-        } else if (m.type === 'error') {
-          diag('duplicates', `search failed: ${m.message}`)
-          resolve({ error: m.message })
+  }
+
+  // ── DUPLICATES ── (duplicatesWorker.ts)
+  type DupSaved = { volumes: string[]; at: number; groups: number[][] }
+  const dupSavedPath = join(app.getPath('userData'), 'duplicates.json')
+  let dupSaved: Record<string, DupSaved> = {}
+  try {
+    dupSaved = JSON.parse(fs.readFileSync(dupSavedPath, 'utf8'))
+  } catch {
+    // No search saved yet.
+  }
+  const duplicates = new ScanQueue<{ groups: number[][] } | { error: string }>(
+    (key, onProgress) => {
+      let w: Worker | null = null
+      let stopped = false
+      const done = (async () => {
+        const volumes = await volumesFor(key)
+        const letters: Record<string, string> = {}
+        for (const v of volumes) {
+          const l = mountedLetterOf(v)
+          if (l) letters[v] = l
         }
-      })
-      w.on('error', (e) => resolve({ error: e.message }))
-      // Terminated before 'done': the user cancelled or a new search replaced this one.
-      w.on('exit', () => {
-        if (duplicatesWorker === w) duplicatesWorker = null
-        resolve({ cancelled: true })
-      })
-    })
+        if (stopped) return { cancelled: true as const }
+        const worker = new Worker(join(__dirname, 'duplicatesWorker.js'), { workerData: { dbPath: catalogueDbPath, letters } })
+        w = worker
+        return new Promise<{ groups: number[][] } | { error: string } | { cancelled: true }>((resolve) => {
+          worker.on('message', (m: { type: string; groups?: number[][]; hashes?: [number, string][]; message?: string }) => {
+            if (m.type === 'progress') onProgress(m)
+            else if (m.type === 'done') {
+              saveFileHashes(m.hashes ?? [])
+              dupSaved[key] = { volumes, at: Date.now(), groups: m.groups ?? [] }
+              writeJsonAtomic(dupSavedPath, dupSaved)
+              resolve({ groups: m.groups ?? [] })
+              void worker.terminate()
+            } else if (m.type === 'error') {
+              diag('duplicates', `search failed: ${m.message}`)
+              resolve({ error: m.message ?? 'The search failed.' })
+            }
+          })
+          worker.on('error', (e) => resolve({ error: e.message }))
+          // Terminated before 'done': the user cancelled.
+          worker.on('exit', () => resolve({ cancelled: true }))
+        })
+      })()
+      return {
+        done,
+        stop: () => {
+          stopped = true
+          void w?.terminate()
+        }
+      }
+    },
+    (key, p) => toRenderer('duplicates-progress', { drive: key, ...(p as object) })
+  )
+  /** The saved result of a drive, if it was made on the drive mounted there now. */
+  async function savedDuplicates(key: string): Promise<DupSaved | null> {
+    const s = dupSaved[key]
+    if (!s) return null
+    return key === ALL_DRIVES_KEY || sameVolumes(await volumesFor(key), s.volumes) ? s : null
+  }
+  ipcMain.handle('find-duplicates', async (_event, raw: unknown) => {
+    const key = scanKey(raw)
+    if (!key) return { error: 'Pick a drive first.' }
+    const r = await duplicates.run(key)
+    return 'groups' in r ? { groups: filesByIdGroups(r.groups) } : r
   })
-  ipcMain.handle('cancel-duplicates', () => {
-    void duplicatesWorker?.terminate()
+  /** What the page shows on opening: the saved result, and whether a search is running. */
+  ipcMain.handle('duplicates-state', async (_event, raw: unknown) => {
+    const key = scanKey(raw)
+    if (!key) return null
+    const s = await savedDuplicates(key)
+    return {
+      running: duplicates.has(key),
+      progress: duplicates.progress.get(key),
+      at: s?.at,
+      groups: s ? filesByIdGroups(s.groups) : undefined
+    }
+  })
+  ipcMain.handle('cancel-duplicates', (_event, raw: unknown) => {
+    const key = scanKey(raw)
+    if (key) duplicates.cancel(key)
     return true
   })
 
-  // ── DISK USAGE ── (diskUsageWorker.ts; one walk at a time. Only the latest
-  // drive's tree is kept, in memory, so revisiting the page is instant.)
-  let diskUsageWorker: Worker | null = null
-  let diskUsage: (DuResult & { drive: string; at: number }) | null = null
-  ipcMain.handle('disk-usage-scan', async (event, raw: unknown) => {
+  // ── DISK USAGE ── (diskUsageWorker.ts). The worker saves each drive's last walk
+  // as disk-usage/<letter>.json.gz (with <letter>.json saying which drive it was);
+  // the walk last viewed stays in memory, so revisiting the page is instant.
+  type DuSaved = DuResult & { drive: string; volume: string; at: number }
+  const duDir = join(app.getPath('userData'), 'disk-usage')
+  const duFiles = (drive: string): { data: string; meta: string } => ({
+    data: join(duDir, `${drive[0]}.json.gz`),
+    meta: join(duDir, `${drive[0]}.json`)
+  })
+  let duMem: DuSaved | null = null
+  /** The drive's saved walk, if it was made on the drive mounted at that letter now. */
+  function savedDiskUsageMeta(drive: string): { volume: string; at: number } | null {
+    const volume = getCachedVolumeId(drive)
+    if (!volume) return null
+    try {
+      const m = JSON.parse(fs.readFileSync(duFiles(drive).meta, 'utf8'))
+      return m.volume === volume ? m : null
+    } catch {
+      return null
+    }
+  }
+  async function savedDiskUsage(drive: string): Promise<DuSaved | null> {
+    const meta = savedDiskUsageMeta(drive)
+    if (!meta) return null
+    if (duMem?.drive === drive && duMem.volume === meta.volume && duMem.at === meta.at) return duMem
+    try {
+      const raw = await promisify(zlib.gunzip)(await fs.promises.readFile(duFiles(drive).data))
+      const t = Date.now()
+      duMem = JSON.parse(raw.toString()) as DuSaved
+      diag('disk-usage', `loaded the saved walk of ${drive}: ${raw.length} bytes parsed in ${Date.now() - t} ms`)
+      return duMem
+    } catch (err) {
+      diag('disk-usage', `could not read the saved walk of ${drive}: ${err}`)
+      return null
+    }
+  }
+  const diskUsage = new ScanQueue<{ ok: true } | { error: string }>(
+    (drive, onProgress) => {
+      const volume = getCachedVolumeId(drive) ?? ''
+      const started = Date.now()
+      try {
+        fs.mkdirSync(duDir, { recursive: true })
+      } catch {
+        // Saving then fails quietly in the worker; the walk still shows.
+      }
+      const w = new Worker(join(__dirname, 'diskUsageWorker.js'), {
+        workerData: { root: `${drive}\\`, save: volume ? { ...duFiles(drive), drive, volume } : undefined }
+      })
+      const done = new Promise<{ ok: true } | { error: string } | { cancelled: true }>((resolve) => {
+        w.on('message', (m: { type: string; message?: string; at?: number } & Partial<DuResult>) => {
+          if (m.type === 'progress') onProgress(m)
+          else if (m.type === 'done' && m.tree) {
+            duMem = { tree: m.tree, files: m.files ?? 0, denied: m.denied ?? 0, capacity: m.capacity, free: m.free, drive, volume, at: m.at ?? Date.now() }
+            diag('disk-usage', `${drive} ${duMem.files} files, ${duMem.denied} folders unreadable, ${Date.now() - started} ms`)
+            resolve({ ok: true })
+            void w.terminate()
+          } else if (m.type === 'error') {
+            diag('disk-usage', `walk failed: ${m.message}`)
+            resolve({ error: m.message ?? 'The scan failed.' })
+          }
+        })
+        w.on('error', (e) => resolve({ error: e.message }))
+        // Terminated before 'done': the user cancelled.
+        w.on('exit', () => resolve({ cancelled: true }))
+      })
+      return { done, stop: () => void w.terminate() }
+    },
+    (drive, p) => toRenderer('disk-usage-progress', { drive, ...(p as object) })
+  )
+  ipcMain.handle('disk-usage-scan', async (_event, raw: unknown) => {
     const drive = normalizeDrive(raw)
     if (!drive) return { error: 'Pick a drive first.' }
-    void diskUsageWorker?.terminate()
-    const started = Date.now()
-    const w = new Worker(join(__dirname, 'diskUsageWorker.js'), { workerData: { root: `${drive}\\` } })
-    diskUsageWorker = w
-    return new Promise((resolve) => {
-      w.on('message', (m: { type: string; message?: string } & Partial<DuResult>) => {
-        if (m.type === 'progress') {
-          if (!event.sender.isDestroyed()) event.sender.send('disk-usage-progress', m)
-        } else if (m.type === 'done' && m.tree) {
-          diskUsage = { tree: m.tree, files: m.files ?? 0, denied: m.denied ?? 0, capacity: m.capacity, free: m.free, drive, at: Date.now() }
-          diag('disk-usage', `${drive} ${diskUsage.files} files, ${diskUsage.denied} folders unreadable, ${Date.now() - started} ms`)
-          resolve({ ok: true })
-          void w.terminate()
-        } else if (m.type === 'error') {
-          diag('disk-usage', `walk failed: ${m.message}`)
-          resolve({ error: m.message })
-        }
-      })
-      w.on('error', (e) => resolve({ error: e.message }))
-      // Terminated before 'done': the user cancelled or a new walk replaced this one.
-      w.on('exit', () => {
-        if (diskUsageWorker === w) diskUsageWorker = null
-        resolve({ cancelled: true })
-      })
-    })
+    return diskUsage.run(drive)
   })
-  ipcMain.handle('disk-usage-view', (_event, raw: unknown, rawPath: unknown) => {
+  ipcMain.handle('disk-usage-state', (_event, raw: unknown) => {
     const drive = normalizeDrive(raw)
-    const r = diskUsage
-    if (!drive || !r || r.drive !== drive) return null
+    if (!drive) return null
+    return { running: diskUsage.has(drive), progress: diskUsage.progress.get(drive) }
+  })
+  ipcMain.handle('disk-usage-view', async (_event, raw: unknown, rawPath: unknown) => {
+    const drive = normalizeDrive(raw)
+    const r = drive ? await savedDiskUsage(drive) : null
+    if (!r) return null
     const path =
       Array.isArray(rawPath) && rawPath.length <= 256 && rawPath.every((s) => typeof s === 'string')
         ? (rawPath as string[])
@@ -1961,9 +2074,39 @@ app.whenReady().then(() => {
     if (!node) return null
     return { node: duView(node, 4), path, total: r.tree.size, files: r.files, denied: r.denied, capacity: r.capacity, free: r.free, at: r.at }
   })
-  ipcMain.handle('cancel-disk-usage', () => {
-    void diskUsageWorker?.terminate()
+  ipcMain.handle('cancel-disk-usage', (_event, raw: unknown) => {
+    const drive = normalizeDrive(raw)
+    if (drive) diskUsage.cancel(drive)
     return true
+  })
+
+  /**
+   * When the app starts, refresh in the background each connected drive that
+   * has a saved result: duplicates first (quick, saved fingerprints), then disk
+   * usage, one drive at a time. A drive that is unplugged, or whose letter now
+   * belongs to another drive, is left alone.
+   */
+  async function refreshScansOnStart(): Promise<void> {
+    const dups: Promise<unknown>[] = []
+    for (const key of Object.keys(dupSaved)) if (await savedDuplicates(key)) dups.push(duplicates.run(key))
+    await Promise.all(dups)
+    let names: string[] = []
+    try {
+      names = fs.readdirSync(duDir)
+    } catch {
+      // No walk saved yet.
+    }
+    for (const n of names) {
+      const m = /^([A-Z])\.json$/.exec(n)
+      if (m && savedDiskUsageMeta(`${m[1]}:`)) void diskUsage.run(`${m[1]}:`)
+    }
+  }
+  mainWindow.webContents.once('did-finish-load', () => {
+    // After the start-up work (drive detection, sync) has had its turn.
+    setTimeout(() => {
+      if (isQuitting || safeMode.enabled) return
+      refreshScansOnStart().catch((err) => diag('scans', `start-up refresh failed: ${err}`))
+    }, 20_000)
   })
 
   // ── SKIP CONFIRM PREF ──
