@@ -63,6 +63,21 @@ const DAY_MS = 86_400_000
 const APPLE_DATE = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)(Z|[+-]\d\d:?\d\d)$/
 
 /**
+ * ffprobe 5 and later print a tag that appears twice in a file as both values
+ * joined by ';' ("2020-05-01T10:00:00.000000Z;2020-05-01T10:00:00Z"). The
+ * date and ISO 6709 parsers are anchored and would reject that, losing the
+ * capture time or position. The first value is the container's own.
+ */
+export function firstTagValues(
+  tags: Record<string, unknown> | undefined
+): Record<string, string> | undefined {
+  if (!tags || typeof tags !== 'object') return undefined
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(tags)) out[k] = String(v).split(';')[0]
+  return out
+}
+
+/**
  * A video's capture time from its ffprobe tags.
  *
  * QuickTime's creation_time is when the FILE was made. On an iPhone video

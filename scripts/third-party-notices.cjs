@@ -46,7 +46,7 @@ const out = [
   '',
   'Bundled programs (run as separate executables):',
   '- mpv (mpv.exe): GPLv2+ or LGPLv2.1+ depending on build configuration. Source: https://github.com/mpv-player/mpv',
-  '- FFmpeg / FFprobe (via ffmpeg-static and ffprobe-static): LGPL/GPL depending on build configuration. Source: https://ffmpeg.org/',
+  '- FFmpeg / FFprobe 9.1 (ffmpeg.exe, ffprobe.exe; gyan.dev essentials build): GPLv3, full text in bin/win/FFMPEG-LICENSE.txt. Source: https://ffmpeg.org/ and https://github.com/GyanD/codexffmpeg',
   '',
   `Node.js packages (${items.length}):`,
   ''
