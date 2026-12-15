@@ -157,6 +157,7 @@ export default function MapPage({
   /** null until the first answer, so "no location data" is never shown early. */
   const [anyLocated, setAnyLocated] = useState<boolean | null>(null)
   const allBoundsRef = useRef<MapBounds | null>(null)
+  const reframeRef = useRef(false)
   const [tileTrouble, setTileTrouble] = useState(false)
   const [place, setPlace] = useState<MapCluster | null>(null)
   const [flyTo, setFlyTo] = useState<(GlobeCamera & { ms?: number }) | null>(null)
@@ -234,9 +235,9 @@ export default function MapPage({
   }, [request])
 
   /** The globe turns to where the photos are (not 0°, 0°) unless it was opened to show something. */
-  const facePhotos = useCallback(() => {
+  const facePhotos = useCallback((force = false) => {
     const a = allBoundsRef.current
-    if (!a || focusRef.current || modeRef.current !== 'globe') return
+    if (!a || (focusRef.current && !force) || modeRef.current !== 'globe') return
     setFlyTo({
       lat: (a.minLat + a.maxLat) / 2,
       lng: (a.minLng + a.maxLng) / 2,
@@ -370,6 +371,9 @@ export default function MapPage({
       .mapClusters(query, 1, WORLD)
       .then((res) => {
         if (cancelled) return
+        // "Show everything" after an event: these are the first unfiltered bounds, frame them.
+        const reframe = reframeRef.current
+        reframeRef.current = false
         const all = res?.clusters ?? []
         setAnyLocated(all.length > 0)
         if (!all.length) return
@@ -379,11 +383,11 @@ export default function MapPage({
           minLng: Math.min(...all.map((c) => c.minLng)),
           maxLng: Math.max(...all.map((c) => c.maxLng))
         }
-        facePhotos()
+        facePhotos(reframe)
         // Frame everything that does have coordinates, once - unless the map
         // was opened to show something in particular.
         const map = mapRef.current
-        if (map && !focusRef.current) {
+        if (map && (reframe || !focusRef.current)) {
           const a = allBoundsRef.current
           map.invalidateSize({ animate: false })
           map.fitBounds(
@@ -517,7 +521,12 @@ export default function MapPage({
   const showEverything = useCallback(() => {
     setPlace(null)
     setFocusTitle(null)
-    setFocusCollection(null)
+    if (focusCollection !== null) {
+      // allBoundsRef holds the event's files; the query without it frames everything when it answers.
+      reframeRef.current = true
+      setFocusCollection(null)
+      return
+    }
     const a = allBoundsRef.current
     if (modeRef.current === 'globe') {
       const pov = globeCamRef.current?.pov
@@ -535,7 +544,7 @@ export default function MapPage({
         { padding: [56, 56], maxZoom: 12, animate: !reducedMotion }
       )
     }
-  }, [reducedMotion])
+  }, [reducedMotion, focusCollection])
 
   const onGlobeCamera = useCallback(
     (pov: GlobeCamera, toScreen: (lat: number, lng: number) => { x: number; y: number }) => {

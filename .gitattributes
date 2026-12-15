@@ -1,0 +1,4 @@
+# Read byte for byte (sha256sum --check, the gazetteer parser): keep these LF on
+# every checkout, Windows runners with core.autocrlf included.
+*.sha256 text eol=lf
+*.tsv text eol=lf

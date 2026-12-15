@@ -23,7 +23,6 @@ for (const line of fs.readFileSync(admin1Path, 'utf8').split('\n')) {
 
 // Historical, abandoned or destroyed places are not where anyone took a photo.
 const SKIP = new Set(['PPLH', 'PPLQ', 'PPLW', 'PPLCH'])
-const clean = (s) => s.replace(/[\t\r\n]/g, ' ').trim()
 
 const out = []
 const rl = readline.createInterface({ input: fs.createReadStream(citiesPath, 'utf8'), crlfDelay: Infinity })
@@ -33,7 +32,10 @@ for await (const line of rl) {
   const lat = Number(f[4])
   const lng = Number(f[5])
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue
-  out.push([clean(f[1]), clean(admin1.get(`${f[8]}.${f[10]}`) ?? ''), f[8], lat.toFixed(4), lng.toFixed(4), Number(f[14]) || 0].join('\t'))
+  const [name, region] = [f[1], admin1.get(`${f[8]}.${f[10]}`) ?? ''].map((s) =>
+    s.replace(/[\t\r\n]/g, ' ').trim()
+  )
+  out.push([name, region, f[8], lat.toFixed(4), lng.toFixed(4), Number(f[14]) || 0].join('\t'))
 }
 fs.mkdirSync(path.dirname(outPath), { recursive: true })
 fs.writeFileSync(outPath, out.join('\n') + '\n')
