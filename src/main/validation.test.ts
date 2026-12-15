@@ -14,7 +14,8 @@ import {
   canHaveThumbnail,
   isGeneratedAsset,
   isIndexableUserMedia,
-  isAllowedMpvCommand
+  isAllowedMpvCommand,
+  isAppCachePath
 } from './validation.ts'
 
 // Security finding E-1: mpv's JSON IPC also accepts `run`, `subprocess`,
@@ -288,4 +289,37 @@ test('macOS AppleDouble sidecars are never indexed; the real file beside them is
   assert.ok(isIndexableUserMedia('G:\\Pondy\\IMG_1204.mov'), 'lower-case .mov')
   assert.ok(isIndexableUserMedia('G:\\Pondy\\IMG_1204._edit.mov'), "'._' inside the name")
   assert.ok(isIndexableUserMedia('G:\\._old copies\\IMG_1204.MOV'), "a folder starting with '._'")
+})
+
+// Audit 2026-12, C-3: a ".." segment walked out of userData past the media
+// protocol's prefix check and served any file.
+test('isSafeLocalPath rejects ".." segments in either separator', () => {
+  assert.ok(
+    !isSafeLocalPath('C:\\Users\\me\\AppData\\Roaming\\diskframe\\..\\..\\Documents\\a.txt')
+  )
+  assert.ok(!isSafeLocalPath('C:/a/../b.jpg'))
+  assert.ok(!isSafeLocalPath('C:\\a\\..'))
+  assert.ok(isSafeLocalPath('C:\\a..b\\c..jpg'), 'dots inside a name are fine')
+  assert.ok(isSafeLocalPath('C:\\a\\.\\b.jpg'), 'a single dot does not leave the folder')
+})
+
+test('isAppCachePath admits only the cache folders under userData', () => {
+  const ud = 'C:\\Users\\me\\AppData\\Roaming\\diskframe'
+  assert.ok(isAppCachePath(ud + '\\thumbs\\ab.jpg', ud))
+  assert.ok(
+    isAppCachePath('c:/users/me/appdata/roaming/DISKFRAME/covers/x.jpg', ud),
+    'case and slashes'
+  )
+  assert.ok(isAppCachePath(ud + '\\heic_cache\\h.jpg', ud + '\\'))
+  assert.ok(isAppCachePath(ud + '\\transcoded\\t.mp4', ud))
+  assert.ok(!isAppCachePath(ud + '\\diskframe.db', ud), 'the catalogue')
+  assert.ok(!isAppCachePath(ud + '\\backups\\diskframe-x.db', ud), 'backups')
+  assert.ok(!isAppCachePath(ud + '\\google-calendar.bin', ud), 'the Calendar sign-in')
+  assert.ok(
+    !isAppCachePath(ud + '\\thumbs\\..\\diskframe.db', ud),
+    'traversal out of a cache folder'
+  )
+  assert.ok(!isAppCachePath(ud + '\\thumbs-old\\x.jpg', ud), 'a sibling sharing the prefix')
+  assert.ok(!isAppCachePath(ud + '\\thumbs', ud), 'the folder itself')
+  assert.ok(!isAppCachePath('D:\\thumbs\\x.jpg', ud))
 })

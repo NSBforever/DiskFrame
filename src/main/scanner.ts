@@ -2,7 +2,7 @@ import { join, basename, extname, dirname } from 'path'
 import * as fs from 'fs'
 import * as cp from 'child_process'
 import { readPhotoMeta } from './photoGps'
-import { fsEarliest, videoCaptureTime, type DateSource } from './captureTime'
+import { fsEarliest, firstTagValues, videoCaptureTime, type DateSource } from './captureTime'
 import type { DiscoveryPrefs } from './discovery'
 import { CALENDAR_SCHEMA_SQL } from './calendarStore'
 import { ensureConsentSchema, type ConsentDb } from './calendarConsent'
@@ -30,7 +30,8 @@ import {
   videoExts,
   audioExts,
   allExts,
-  thumbnailExts
+  thumbnailExts,
+  FF_LOCAL_INPUT
 } from './validation'
 import { listMountedVolumes, isEjectBlocked } from './driveEnum'
 import { isIndexableMediaFile } from './mediaSniff'
@@ -42,42 +43,8 @@ import { UPDATE_THUMB_SQL, RECORD_THUMB_FAILURE_SQL } from './thumbRecords'
 import { moveVolumeToLetter, type LetterDb } from './driveLetter'
 import { thumbShape, THUMB_MAX_ASPECT } from './thumbShape'
 import { modeFromPref, prefFromMode, type UpdateMode } from './updateState'
+import { ffmpegExe, ffprobeExe } from './mediaTools'
 
-function resolveFfmpeg(): string {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const p = require('ffmpeg-static') as string
-    if (p) {
-      // Prioritize app.asar.unpacked path so Electron executes it successfully from disk rather than inside ASAR
-      const candidates = [
-        p.replace('app.asar', 'app.asar.unpacked'),
-        p,
-        p + '.exe'
-      ]
-      for (const c of candidates) if (fs.existsSync(c)) return c
-    }
-  } catch {}
-  return 'ffmpeg'
-}
-const ffmpegExe = resolveFfmpeg()
-
-function resolveFfprobe(): string {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const ffprobeStatic = require('ffprobe-static')
-    const p = ffprobeStatic?.path as string
-    if (p) {
-      const candidates = [
-        p.replace('app.asar', 'app.asar.unpacked'),
-        p,
-        p + '.exe'
-      ]
-      for (const c of candidates) if (fs.existsSync(c)) return c
-    }
-  } catch {}
-  return 'ffprobe'
-}
-const ffprobeExe = resolveFfprobe()
 
 // sharp is libvips in-process in the main process, so when it faults it takes
 // the whole app with it - which is exactly what the confirmed crash was
@@ -126,6 +93,7 @@ async function getMovMetadata(
       'json',
       '-show_format',
       '-show_streams',
+      ...FF_LOCAL_INPUT,
       filePath
     ])
 
@@ -150,9 +118,11 @@ async function getMovMetadata(
         const data = JSON.parse(stdout)
         const streams = data.streams || []
         const format = data.format || {}
+        format.tags = firstTagValues(format.tags)
 
         const videoStream = streams.find((s: { codec_type?: string }) => s.codec_type === 'video')
-        
+        if (videoStream) videoStream.tags = firstTagValues(videoStream.tags)
+
         const capture = videoCaptureTime(format.tags, videoStream?.tags, mtimeMs)
         const date = capture?.date ?? null
         const offsetMin = capture?.offsetMin ?? null
@@ -1732,6 +1702,7 @@ function extractScaledFrame(
       // Before -i: ffmpeg seeks by keyframe without decoding the frames it
       // skips. After -i it would decode from zero every time.
       ...(seekSecs === null ? [] : ['-ss', seekSecs.toString()]),
+      ...FF_LOCAL_INPUT,
       '-i',
       fullPath,
       '-vframes',
@@ -2910,6 +2881,11 @@ export async function indexFolderBounded(
 /** Whether this volume's index has a row for the path (uses idx_files_identity). */
 export function isIndexedPath(filePath: string, volumeId: string | null): boolean {
   return !!db.prepare('SELECT 1 FROM files WHERE volume_id IS ? AND path = ?').get(volumeId, filePath)
+}
+
+/** Whether any volume's index has a row for the path. */
+export function hasIndexedRow(filePath: string): boolean {
+  return !!db.prepare('SELECT 1 FROM files WHERE path = ? LIMIT 1').get(filePath)
 }
 
 export function getFileIno(filePath: string): number | null {

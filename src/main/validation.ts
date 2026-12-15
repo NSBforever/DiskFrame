@@ -243,12 +243,38 @@ export function isAllowedMpvCommand(command: unknown, args: unknown): boolean {
   }
 }
 
+/**
+ * Input options for every ffmpeg and ffprobe run on a user's file: read local
+ * files only. A crafted "video" can be a playlist or another container that
+ * names URLs; this keeps the decoders off the network whatever the file says.
+ */
+export const FF_LOCAL_INPUT = ['-protocol_whitelist', 'file']
+
 /** Absolute local paths only - no UNC shares, no relative or traversal input. */
 export function isSafeLocalPath(value: unknown): value is string {
   if (typeof value !== 'string' || value.length === 0 || value.length > 4096) return false
   if (value.includes('\0')) return false
   if (value.startsWith('\\\\')) return false
+  // A ".." segment walks out of whatever folder the rest of the path names,
+  // so a prefix check on it (the media protocol's cache folders) would mean
+  // nothing. No real Windows path needs one.
+  if (/(^|[\\/])\.\.([\\/]|$)/.test(value)) return false
   return /^[A-Za-z]:[\\/]/.test(value)
+}
+
+/** userData subfolders holding files the app made itself, which the media protocol serves unindexed. */
+const APP_CACHE_DIRS = ['thumbs', 'covers', 'heic_cache', 'transcoded']
+
+/**
+ * Whether a path is inside one of the app's own cache folders. Everything
+ * else under userData - the catalogue, its backups, the Calendar sign-in -
+ * is not media and is never served.
+ */
+export function isAppCachePath(filePath: unknown, userData: string): boolean {
+  if (!isSafeLocalPath(filePath)) return false
+  const p = filePath.replace(/\//g, '\\').toLowerCase()
+  const base = userData.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+  return APP_CACHE_DIRS.some((d) => p.startsWith(`${base}\\${d}\\`))
 }
 
 /** Drive letters only ("C:"). Everything crossing IPC as a drive is checked. */

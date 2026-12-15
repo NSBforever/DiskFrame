@@ -2,17 +2,17 @@
 // electron-builder afterPack hook: refuse to produce an installer that is
 // missing a binary DiskFrame needs at runtime.
 //
-// mpv.exe is gitignored (117 MB), so a build from a fresh checkout used to
-// package without it silently - and every video then fell back to the ffmpeg
-// stream path. ffmpeg/ffprobe/sharp/better-sqlite3 have to be unpacked from the
-// asar to be executable or loadable at all. See README "Building".
+// mpv.exe, ffmpeg.exe and ffprobe.exe are gitignored, so a build from a fresh
+// checkout used to package without them silently - and every video then fell
+// back to the ffmpeg stream path. sharp/better-sqlite3 have to be unpacked from
+// the asar to be loadable at all. See README "Building".
 const fs = require('fs')
 const path = require('path')
 
 const REQUIRED = [
   'resources/bin/win/mpv.exe',
-  'node_modules/ffmpeg-static/ffmpeg.exe',
-  'node_modules/ffprobe-static/bin/win32/x64/ffprobe.exe',
+  'resources/bin/win/ffmpeg.exe',
+  'resources/bin/win/ffprobe.exe',
   // better-sqlite3 13+ is Node-API: one prebuilt binary for every Electron.
   'node_modules/better-sqlite3/prebuilds/win32-x64.node'
 ]
@@ -37,7 +37,7 @@ exports.default = async function verifyPack(context) {
   if (missing.length > 0) {
     throw new Error(
       `Packaged app is missing required binaries under ${unpacked}:\n  ${missing.join('\n  ')}\n` +
-        'mpv.exe is not in git: put it at resources/bin/win/mpv.exe before building (see README).'
+        'mpv.exe, ffmpeg.exe and ffprobe.exe are not in git: put them in resources/bin/win before building (see README).'
     )
   }
   console.log(`  • verify-pack: all ${REQUIRED.length + 1} runtime binaries present`)

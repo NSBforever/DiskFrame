@@ -25,7 +25,8 @@ import icon from '../../resources/icon.png?asset'
 import { listMountedVolumes, probeDrives, invalidateMountedVolumes, isEjectBlocked, setEjectBlocked } from './driveEnum'
 import { runEjectHelper } from './driveEject'
 import { canOfferEject, refusalMessage, vetoMessage, type EjectHelperResult } from './ejectPolicy'
-import ffmpegPath from 'ffmpeg-static'
+import { ffmpegExe } from './mediaTools'
+import { approveFolder, checkDestination, hasLinkBelow, leadsIntoProtected, playbackRefusal, sensitiveRoots } from './pathPolicy'
 import {
   spawnScanUtilityProcess,
   cancelScanUtilityProcess,
@@ -79,6 +80,7 @@ import {
   indexFolderBounded,
   updateFileInPlace,
   isIndexedPath,
+  hasIndexedRow,
   cancelFolderIndex,
   getDriveAvailability,
   checkPathAvailability,
@@ -145,6 +147,7 @@ import { SyncService, catalogueRoot } from './syncService'
 import {
   normalizeDrive,
   isSafeLocalPath,
+  isAppCachePath,
   hasMediaExtension,
   safePathList,
   safePathRefs,
@@ -155,7 +158,8 @@ import {
   THUMB_NO_PREVIEW,
   videoExts,
   audioExts,
-  isAudioExt
+  isAudioExt,
+  FF_LOCAL_INPUT
 } from './validation'
 import { parseSafeMode, subsystemEnabled } from './runtimeMode'
 import { needsFullWalk, parseIndexFormats, withFormat, type IndexFormats } from './indexFormat'
@@ -464,8 +468,6 @@ watcherManager.onNeedsReconcile = (driveKey, reason) => {
     syncService.request(driveKey, { reason, delayMs: 1500, minGapMs: reason === 'watcher overflow' ? 30_000 : undefined })
   }
 }
-
-const ffmpegExe = ffmpegPath ? ffmpegPath.replace('app.asar', 'app.asar.unpacked') : 'ffmpeg'
 
 let mainWindow: BrowserWindow
 /** Copies and moves running right now. A restart to install an update waits for zero. */
@@ -1054,22 +1056,41 @@ app.whenReady().then(() => {
     // one file under another's record; a distinct status lets the renderer say
     // which of those happened instead of showing a blank tile either way.
     //
-    // Thumbnails we generated ourselves live in userData, not on the indexed
-    // volume, so they are exempt.
-    if (!filePath.toLowerCase().startsWith(app.getPath('userData').toLowerCase())) {
+    // Thumbnails and other files we generated ourselves live in the app's
+    // cache folders in userData, not on the indexed volume, so they are
+    // exempt. Only those folders: the rest of userData is the catalogue, its
+    // backups and the Calendar sign-in.
+    const userData = app.getPath('userData')
+    if (isAppCachePath(filePath, userData)) {
+      // Our own folders hold no links; one there would lead out of them.
+      if (await hasLinkBelow(filePath, userData)) return new Response('Forbidden', { status: 403 })
+    } else {
       // `?v=` names the volume of the row being shown (All Drives can show two
       // volumes' files at one literal path). Without it, the volume mounted at
       // the letter now is assumed, as before.
-      const availability = checkPathAvailability(filePath, mediaUrlVolume(request.url) ?? undefined)
+      const volume = mediaUrlVolume(request.url)
+      const availability = checkPathAvailability(filePath, volume ?? undefined)
       if (availability.status === 'drive-offline') {
         return new Response('Drive not connected', { status: 503 })
       }
       if (availability.status === 'volume-mismatch') {
         return new Response('Different volume', { status: 409 })
       }
+      // Only files in the index. A `?v=` is the page's own claim, so it is
+      // honoured only when that volume really has a row at this path.
+      if (!(volume ? isIndexedPath(filePath, volume) : hasIndexedRow(filePath))) {
+        console.warn('[media protocol] Rejected unindexed path request')
+        return new Response('Forbidden', { status: 403 })
+      }
       // A relinked folder is served from where the user said it is, using the
       // same resolver the thumbnail and playback paths use.
       filePath = availability.resolved
+      // An indexed path that runs through a link or a subst letter is followed
+      // only to somewhere that is not a system or app folder.
+      if (await leadsIntoProtected(filePath, sensitiveRoots(userData))) {
+        console.warn('[media protocol] Rejected link into a protected folder')
+        return new Response('Forbidden', { status: 403 })
+      }
     }
 
     const lower = filePath.toLowerCase()
@@ -1172,7 +1193,12 @@ app.whenReady().then(() => {
   })
   // Media only: shell.openPath on an .exe or .bat would run it.
   ipcMain.on('open-file', (_event, filePath: string) => {
-    if (isSafeLocalPath(filePath) && hasMediaExtension(filePath)) void shell.openPath(resolveStoredPath(filePath))
+    if (!isSafeLocalPath(filePath) || !hasMediaExtension(filePath)) return
+    const target = resolveStoredPath(filePath)
+    void playbackRefusal(filePath, target, hasIndexedRow, sensitiveRoots(app.getPath('userData'))).then((no) => {
+      if (no) console.warn('[open-file] refused: ' + no)
+      else void shell.openPath(target)
+    })
   })
 
   // ── relinking a moved folder ──
@@ -2591,6 +2617,8 @@ app.whenReady().then(() => {
       properties: ['openDirectory', 'createDirectory']
     })
     if (res.canceled || !res.filePaths.length) return null
+    // The user's own choice: a transfer may write here (pathPolicy).
+    await approveFolder(res.filePaths[0])
     return res.filePaths[0]
   })
 
@@ -2897,18 +2925,19 @@ app.whenReady().then(() => {
    * transferring a few gigabytes of video froze the window until it finished.
    */
   async function copyToFreeName(src: string, dir: string): Promise<string> {
-    const ext = extname(src)
-    const stem = basename(src, ext)
-    for (let n = 0; n < 1000; n++) {
-      const dest = join(dir, n === 0 ? `${stem}${ext}` : `${stem} (${n})${ext}`)
-      try {
-        await fs.promises.copyFile(src, dest, fs.constants.COPYFILE_EXCL)
-        return dest
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
-      }
+    // Copied under a temporary name, renamed once complete: a copy cut off by
+    // an unplugged drive leaves a .dfpart file the library ignores, never a
+    // truncated photo under its real name (SMB preallocates the full size).
+    const part = join(dir, `${basename(src)}.${process.pid}-${Date.now()}.dfpart`)
+    try {
+      await fs.promises.copyFile(src, part, fs.constants.COPYFILE_EXCL)
+      const dest = await freeName(src, dir)
+      await fs.promises.rename(part, dest)
+      return dest
+    } catch (err) {
+      await fs.promises.unlink(part).catch(() => {})
+      throw err
     }
-    throw new Error('No free file name at the destination')
   }
 
   /** A name that does not exist yet in `dir`, for a same-volume rename. */
@@ -2972,42 +3001,35 @@ app.whenReady().then(() => {
       destDrive?: unknown
       destDir?: unknown
     }
-    const sources = safePathList(filePaths)
+    // Only the library's own media. Any other path would let page content
+    // copy a program into, say, the Startup folder, where Windows runs it.
+    const requested = safePathList(filePaths)
+    const sources = requested.filter((p) => hasMediaExtension(p) && hasIndexedRow(p))
+    const refused = requested
+      .filter((p) => !sources.includes(p))
+      .map((p) => ({ path: p, error: 'Not a file in your library' }))
     const drive = normalizeDrive(destDrive)
-    if (!drive || sources.length === 0) return { success: [], failed: [], cancelled: 0, renamed: 0 }
+    if (!drive || sources.length === 0) return { success: [], failed: refused, cancelled: 0, renamed: 0 }
 
-    // A folder the user picked on the destination drive, or that drive's root.
-    // Anything else - another drive, a relative path, a folder that is not
-    // there - is refused rather than guessed at.
-    let destRoot = `${drive}\\`
-    if (destDir !== undefined && destDir !== null && destDir !== '') {
-      const dir = String(destDir)
-      const isDir = isSafeLocalPath(dir) && (await fs.promises.stat(dir).then((s) => s.isDirectory(), () => false))
-      if (!isDir || normalizeDrive(dir.slice(0, 2)) !== drive) {
-        const error = isDir
-          ? 'Destination folder is not on that drive'
-          : 'Destination folder does not exist or cannot be opened'
-        return {
-          success: [],
-          failed: sources.map((p) => ({ path: p, error })),
-          cancelled: 0,
-          renamed: 0
-        }
-      }
-      destRoot = dir
+    // The destination drive's root or a folder the user picked in the native
+    // dialog, compared after resolving links, never a system or app folder.
+    const dest = await checkDestination(typeof destDir === 'string' ? destDir : undefined, drive, sensitiveRoots(app.getPath('userData')))
+    if ('error' in dest) {
+      return { success: [], failed: [...refused, ...sources.map((p) => ({ path: p, error: dest.error }))], cancelled: 0, renamed: 0 }
     }
+    const destRoot = dest.dir
     // Checked here, with no await before the count goes up, so an eject that
     // found no transfer running cannot have one start under it.
     if (isEjectBlocked(drive) || sources.some((p) => isEjectBlocked(p))) {
       return {
         success: [],
-        failed: sources.map((p) => ({ path: p, error: 'The drive is being ejected' })),
+        failed: [...refused, ...sources.map((p) => ({ path: p, error: 'The drive is being ejected' }))],
         cancelled: 0,
         renamed: 0
       }
     }
     const success: string[] = []
-    const failed: { path: string; error: string }[] = []
+    const failed: { path: string; error: string }[] = [...refused]
     let completed = 0
     let cancelled = 0
     // Saved under "name (1)" because the name was taken at the destination.
@@ -3129,11 +3151,16 @@ app.whenReady().then(() => {
   ipcMain.handle('get-video-play-info', async (_event, { filePath, startSecs }: { filePath: string; startSecs?: number }) => {
     if (!isSafeLocalPath(filePath)) throw new Error('Invalid file path')
     if (isEjectBlocked(filePath)) throw new Error('Drive is being ejected')
+    // Library files only: the stream server and ffmpeg open whatever this returns.
+    // Asked before resolving, which may relink the row to the file's new place.
+    const indexed = hasIndexedRow(filePath)
     const res = resolveMediaFile(filePath)
     if (!res.exists) {
       throw new Error(`File not found: ${filePath}`)
     }
     const targetPath = res.path
+    const refusal = await playbackRefusal(filePath, targetPath, () => indexed, sensitiveRoots(app.getPath('userData')))
+    if (refusal) throw new Error(refusal)
     streamingPath = targetPath
     const port = await initStreamServer()
     authorizeStreamPath(targetPath)
@@ -3165,7 +3192,7 @@ app.whenReady().then(() => {
   let playingPath: string | null = null
   let streamingPath: string | null = null
 
-  ipcMain.handle('start-mpv', (_event, { filePath, relativeBounds, deferShow, volumeId }) => {
+  ipcMain.handle('start-mpv', async (_event, { filePath, relativeBounds, deferShow, volumeId }) => {
     if (!subsystemEnabled(safeMode, 'mpv')) {
       diag('safe-mode', 'mpv start refused (mpv subsystem off)')
       throw new Error('mpv disabled in safe mode')
@@ -3178,10 +3205,15 @@ app.whenReady().then(() => {
       const a = checkPathAvailability(filePath, volumeId)
       if (a.status === 'drive-offline' || a.status === 'volume-mismatch') throw new Error('Drive not connected')
     }
+    // Library files only, and the row of the volume the viewer named. Asked
+    // before resolving, which may relink the row to the file's new place.
+    const indexed = typeof volumeId === 'string' && volumeId ? isIndexedPath(filePath, volumeId) : hasIndexedRow(filePath)
     const res = resolveMediaFile(filePath)
     if (!res.exists) {
       throw new Error(`File not found on disk: ${filePath}`)
     }
+    const refusal = await playbackRefusal(filePath, res.path, () => indexed, sensitiveRoots(app.getPath('userData')))
+    if (refusal) throw new Error(refusal)
     playingPath = res.path
     return initMpv(res.path, relativeBounds, mainWindow, { deferShow: deferShow === true })
   })
@@ -3288,6 +3320,7 @@ app.whenReady().then(() => {
     }
 
     const ff = spawn(ffmpegExe, [
+      ...FF_LOCAL_INPUT,
       '-i',
       inputPath,
       '-c:v',
