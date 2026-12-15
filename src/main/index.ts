@@ -11,6 +11,7 @@ import { initUpdates } from './updater'
 import { initCalendar } from './calendarService'
 import { eventCards } from './calendarEvents'
 import { initEvents } from './eventsService'
+import { parseGazetteer, labelFor, type Gazetteer } from './placeNames'
 import { initReleaseHistory, initAnalytics } from './releaseAndPrivacy'
 import { isMatchingAllowed, setMatchingAllowed, consentList, type ConsentDb } from './calendarConsent'
 import { listCollections, collectionFiles, type ColDb } from './collections'
@@ -118,7 +119,8 @@ import type { LibraryQuery } from './libraryQuery'
 import type { DuResult } from './diskUsage'
 import { duView, findNode } from './treemap'
 import { ScanQueue } from './scanQueue'
-import { getMapClusters, getCatalogueVersion } from './scanner'
+import { getMapClusters, getCatalogueVersion, setPlaceLocation, restoreFileLocation, getFileLocation } from './scanner'
+import { parseLocationTarget } from './locationFix'
 
 import {
   initStreamServer,
@@ -1579,6 +1581,8 @@ app.whenReady().then(() => {
         order: q.order === 'reverse' ? 'reverse' : 'default',
         sort: (SORT_KEYS as readonly string[]).includes(String(q.sort)) ? (q.sort as LibraryQuery['sort']) : 'date',
         bbox: normalizeBounds((q as { bbox?: unknown }).bbox),
+        cells: normalizeCells((q as { cells?: unknown }).cells),
+        collectionId: normalizeCollectionId(q.collectionId),
         folder: normalizeFolder(q.folder)
       }
     }
@@ -1597,8 +1601,15 @@ app.whenReady().then(() => {
       order: q.order === 'reverse' ? 'reverse' : 'default',
       sort: (SORT_KEYS as readonly string[]).includes(String(q.sort)) ? (q.sort as LibraryQuery['sort']) : 'date',
       bbox: normalizeBounds((q as { bbox?: unknown }).bbox),
+      cells: normalizeCells((q as { cells?: unknown }).cells),
+      collectionId: normalizeCollectionId(q.collectionId),
       folder: normalizeFolder(q.folder)
     }
+  }
+
+  /** One event's id (a positive integer), or nothing. Only ever a bound SQL parameter. */
+  function normalizeCollectionId(raw: unknown): number | null {
+    return Number.isSafeInteger(raw) && (raw as number) > 0 ? (raw as number) : null
   }
 
   /** A folder prefix ("C:\Pictures\") or nothing. Only ever a bound SQL parameter. */
@@ -1606,6 +1617,16 @@ app.whenReady().then(() => {
     return typeof raw === 'string' && raw.length <= 4096 && /^[A-Za-z]:\\/.test(raw) && raw.endsWith('\\')
       ? raw
       : null
+  }
+
+  /** A map pin's cells: a real cell size and integer ids, or nothing. Only ever bound SQL parameters. */
+  function normalizeCells(raw: unknown): { size: number; ids: number[] } | null {
+    const c = raw as { size?: unknown; ids?: unknown } | null | undefined
+    if (!c || typeof c !== 'object' || !Array.isArray(c.ids)) return null
+    const size = Number(c.size)
+    if (!Number.isFinite(size) || size <= 0 || size > 360) return null
+    const ids = c.ids.slice(0, 5000).filter((v): v is number => Number.isSafeInteger(v) && (v as number) >= 0)
+    return ids.length ? { size, ids } : null
   }
 
   /** Four finite edges or nothing - a half-specified box must not widen a query. */
@@ -1677,6 +1698,30 @@ app.whenReady().then(() => {
     )
     diag('map', `clusters z${z}: ${clusters.length} cells (${Date.now() - t0}ms)`)
     return { clusters }
+  })
+
+  // A wrong position, corrected by hand (locationFix.ts). The place's files are
+  // exactly its cells - what its panel lists; without cells nothing is written.
+  ipcMain.handle('set-place-location', async (_event, raw) => {
+    const { query, to } = (raw ?? {}) as { query?: unknown; to?: unknown }
+    const q = await normalizeQuery(query)
+    const target = parseLocationTarget(to)
+    if (!q || !q.cells || target === undefined) return { ok: false, changed: 0 }
+    const changed = setPlaceLocation(q, target) ?? 0
+    diag('map', `location ${target ? 'moved' : 'removed'} for ${changed} files`)
+    return { ok: true, changed }
+  })
+
+  ipcMain.handle('file-location', (_event, raw) => {
+    const { path: p, volumeId } = (raw ?? {}) as { path?: unknown; volumeId?: unknown }
+    if (typeof p !== 'string') return null
+    return getFileLocation(p, typeof volumeId === 'string' ? volumeId : null)
+  })
+
+  ipcMain.handle('restore-file-location', async (_event, raw) => {
+    const { path: p, volumeId } = (raw ?? {}) as { path?: unknown; volumeId?: unknown }
+    if (typeof p !== 'string') return false
+    return restoreFileLocation(p, typeof volumeId === 'string' ? volumeId : null)
   })
 
   ipcMain.handle('library-page', async (_event, raw) => {
@@ -2208,6 +2253,23 @@ app.whenReady().then(() => {
     diag('calendar', `matching ${allowed ? 'allowed' : 'not allowed'} for a drive`)
     return true
   })
+  // The bundled cities file, read once on first use (~150k lines). Missing or
+  // unreadable means no place names - events are then titled by date.
+  let gaz: Gazetteer | null | undefined
+  const gazetteer = (): Gazetteer | null => {
+    if (gaz !== undefined) return gaz
+    try {
+      const t0 = Date.now()
+      // resources/** is unpacked from app.asar (electron-builder.yml asarUnpack).
+      const root = app.getAppPath().replace('app.asar', 'app.asar.unpacked')
+      gaz = parseGazetteer(fs.readFileSync(join(root, 'resources', 'geo', 'cities.tsv'), 'utf8'))
+      diag('events', `cities file: ${gaz.name.length} places in ${Date.now() - t0}ms`)
+    } catch {
+      gaz = null
+      diag('events', 'no cities file bundled: events are titled by date')
+    }
+    return gaz
+  }
   initEvents({
     ipcMain,
     db: catalogueDb as unknown as ColDb,
@@ -2230,6 +2292,10 @@ app.whenReady().then(() => {
     getPrefs: getDiscoveryPrefs,
     setPrefs: setDiscoveryPrefs,
     isSafeLocalPath,
+    placeLabel: (spots) => {
+      const g = gazetteer()
+      return g ? labelFor(g, spots) : null
+    },
     log: (m) => diag('events', m)
   })
 

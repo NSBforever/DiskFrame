@@ -227,3 +227,18 @@ test('the listing leaves out suggestions from the discovery mode not in use, but
   updateCollection(d(db), cross.id, { status: 'accepted' }, NOW)
   assert.equal(listCollections(d(db), [A], { crossDrive: false }).length, 2, 'kept from either mode always shows')
 })
+
+test('keeping a suggestion drops discovery dates; dates the user gives stay', () => {
+  const db = makeDb()
+  for (const n of ['1', '2', '3']) file(db, `E:\\${n}.jpg`, A)
+  applyDiscovery(d(db), A, [{ ...found('trip', ['E:\\1.jpg', 'E:\\2.jpg', 'E:\\3.jpg']), startMs: 1000, endMs: 2000 }], NOW)
+  const [s] = listCollections(d(db), [A])
+  assert.equal(s.startMs, 1000)
+  updateCollection(d(db), s.id, { status: 'accepted' }, NOW)
+  const [kept] = listCollections(d(db), [A])
+  assert.equal(kept.startMs, null, 'a kept event shows its files own dates')
+  updateCollection(d(db), s.id, { startMs: 5000, endMs: 9000 }, NOW)
+  updateCollection(d(db), s.id, { status: 'accepted', name: 'Goa' }, NOW)
+  const [named] = listCollections(d(db), [A])
+  assert.deepEqual([named.startMs, named.endMs, named.name], [5000, 9000, 'Goa'])
+})

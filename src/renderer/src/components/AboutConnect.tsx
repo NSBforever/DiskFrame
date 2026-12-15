@@ -99,6 +99,26 @@ export default function AboutConnect({
         </a>
       </div>
 
+      <p className="about-credits">
+        Place names: data from{' '}
+        <a href="https://www.geonames.org/" target="_blank" rel="noopener noreferrer">
+          GeoNames
+        </a>
+        , licensed under{' '}
+        <a
+          href="https://creativecommons.org/licenses/by/4.0/"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          CC BY 4.0
+        </a>
+        . Map tiles &copy;{' '}
+        <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">
+          OpenStreetMap
+        </a>{' '}
+        contributors.
+      </p>
+
       <div className="about-footline">
         Made with <Heart size={11} className="about-heart" aria-hidden="true" /> by NSB.
       </div>

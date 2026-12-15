@@ -11,6 +11,9 @@ const path = require('path')
 
 const REQUIRED = [
   'resources/bin/win/mpv.exe',
+  // Offline place names for Events and the Map (GeoNames, CC BY 4.0). Without
+  // it every event is titled by date: a silent loss, so it fails the build.
+  'resources/geo/cities.tsv',
   'node_modules/ffmpeg-static/ffmpeg.exe',
   'node_modules/ffprobe-static/bin/win32/x64/ffprobe.exe',
   // better-sqlite3 13+ is Node-API: one prebuilt binary for every Electron.
@@ -37,7 +40,8 @@ exports.default = async function verifyPack(context) {
   if (missing.length > 0) {
     throw new Error(
       `Packaged app is missing required binaries under ${unpacked}:\n  ${missing.join('\n  ')}\n` +
-        'mpv.exe is not in git: put it at resources/bin/win/mpv.exe before building (see README).'
+        'mpv.exe is not in git: put it at resources/bin/win/mpv.exe before building (see README).\n' +
+        'resources/geo/cities.tsv is built by scripts/build-gazetteer.mjs (see its header).'
     )
   }
   console.log(`  • verify-pack: all ${REQUIRED.length + 1} runtime binaries present`)

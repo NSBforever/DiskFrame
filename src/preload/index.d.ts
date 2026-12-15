@@ -6,6 +6,7 @@ import type { DriveScope } from '../main/driveScope'
 import type { PublishedRelease } from '../main/releaseHistory'
 import type { FEATURES } from '../main/analytics'
 import type { DuNode } from '../main/treemap'
+import type { MapCluster } from '../main/libraryReads'
 
 type Feature = (typeof FEATURES)[number]
 interface PrivacyState {
@@ -77,6 +78,8 @@ interface ScannedFile {
  * assembles it from state, and the main process re-validates every field.
  */
 type LibraryQueryLike = {
+  /** Only this event's files (an event's "Show on map"). */
+  collectionId?: number | null
   drive: string
   nav: string
   search: string
@@ -85,6 +88,7 @@ type LibraryQueryLike = {
   sort?: string
   /** Optional geographic box, used by the map and the place panel. */
   bbox?: { minLat: number; maxLat: number; minLng: number; maxLng: number } | null
+  cells?: { size: number; ids: number[] } | null
   /** Folder view: only files under this folder. */
   folder?: string | null
 }
@@ -234,21 +238,18 @@ declare global {
         query: LibraryQueryLike,
         zoom: number,
         bounds: { minLat: number; maxLat: number; minLng: number; maxLng: number }
-      ) => Promise<{
-        clusters: {
-          cx: number
-          cy: number
-          count: number
-          lat: number
-          lng: number
-          minLat: number
-          maxLat: number
-          minLng: number
-          maxLng: number
-          thumb: string | null
-          path: string | null
-        }[]
-      }>
+      ) => Promise<{ clusters: MapCluster[] }>
+      /** Moves (to a position) or removes (null) the location of one map place's files (its cells), in DiskFrame only. */
+      setPlaceLocation: (
+        query: LibraryQueryLike & { cells: { size: number; ids: number[] } },
+        to: { lat: number; lng: number } | null
+      ) => Promise<{ ok: boolean; changed: number }>
+      fileLocation: (
+        path: string,
+        volumeId: string | null
+      ) => Promise<{ lat: number | null; lng: number | null; corrected: boolean } | null>
+      /** Undoes a correction: back to the position the file itself carries. */
+      restoreFileLocation: (path: string, volumeId: string | null) => Promise<boolean>
       onScanProgress: (callback: (data: { count: number; drive: string }) => void) => () => void
       onScanComplete: (callback: (data: { count: number; drive: string }) => void) => () => void
       onFilesUpdated: (
@@ -287,6 +288,10 @@ declare global {
       eventsDiscover: (drive: string) => Promise<{ scope: string; items: number; added: number; updated: number; removed: number }[]>
       collectionFiles: (id: number) => Promise<ScannedFile[]>
       collectionCover: (ref: FileRef) => Promise<string | null>
+      /** The town at these positions, offline (bundled cities file); null when none is close enough. */
+      placeLabel: (spots: [number, number][]) => Promise<{ title: string; detail: string | null } | null>
+      /** Events (kept or suggested) with photos in these map cells. */
+      eventsInCells: (drive: string, cells: { size: number; ids: number[] }) => Promise<CollectionCard[]>
       collectionCreate: (c: { kind: CollectionKind; name: string; refs?: FileRef[] }) => Promise<number | null>
       collectionUpdate: (u: {
         id: number

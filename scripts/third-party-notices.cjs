@@ -48,6 +48,13 @@ const out = [
   '- mpv (mpv.exe): GPLv2+ or LGPLv2.1+ depending on build configuration. Source: https://github.com/mpv-player/mpv',
   '- FFmpeg / FFprobe (via ffmpeg-static and ffprobe-static): LGPL/GPL depending on build configuration. Source: https://ffmpeg.org/',
   '',
+  'Data:',
+  '- Place names (resources/geo/cities.tsv) are derived from GeoNames (https://www.geonames.org/),',
+  '  cities1000 and admin1CodesASCII from https://download.geonames.org/export/dump/, licensed under the',
+  '  Creative Commons Attribution 4.0 License (https://creativecommons.org/licenses/by/4.0/).',
+  '  Changes: only name, region, country code, latitude, longitude and population are kept; historical places are dropped.',
+  '- Map tiles: (c) OpenStreetMap contributors (https://www.openstreetmap.org/copyright), loaded online when the map is open.',
+  '',
   `Node.js packages (${items.length}):`,
   ''
 ]

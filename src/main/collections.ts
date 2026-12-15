@@ -17,6 +17,8 @@
  * under `npm test`).
  */
 
+import { VALID_GPS_SQL } from './geo.ts'
+
 export interface ColDb {
   exec(sql: string): void
   prepare(sql: string): {
@@ -137,6 +139,15 @@ export function updateCollection(
     sets.push('kind = ?')
     params.push(patch.kind)
   }
+  if (patch.startMs === undefined && patch.endMs === undefined && patch.status === 'accepted') {
+    // Keeping a suggestion drops discovery's own dates (a snapshot of its
+    // members at the time): a kept event shows its files' dates, and any
+    // dates it carries from then on are ones the user gave it.
+    sets.push(
+      "start_ms = CASE WHEN origin = 'auto' AND status = 'suggested' THEN NULL ELSE start_ms END",
+      "end_ms = CASE WHEN origin = 'auto' AND status = 'suggested' THEN NULL ELSE end_ms END"
+    )
+  }
   if (patch.startMs !== undefined || patch.endMs !== undefined) {
     const a = patch.startMs ?? null
     const b = patch.endMs ?? null
@@ -241,9 +252,18 @@ export interface CollectionCard {
   coverVolumeId: string | null
   coverThumb: string | null
   coverExt: string | null
+  /** Where the visible members are: their extent, or null when none has a position. */
+  bounds: { minLat: number; maxLat: number; minLng: number; maxLng: number } | null
+  /** A bounded sample of member positions, for naming the event offline (placeNames.ts). */
+  spots: [number, number][]
+  /** The town the photos were taken in, from the bundled cities file; null when none is close enough. Filled by eventsService. */
+  placeName?: string | null
+  placeDetail?: string | null
 }
 
 const VISIBLE = 'f.hidden = 0 AND f.trashed_at IS NULL'
+/** geo.ts VALID_GPS_SQL on the joined files row. */
+const GPS_F = VALID_GPS_SQL.replace(/\b(lat|lng)\b/g, 'f.$1')
 
 /**
  * Collections to show for the volumes in view: those with a visible member on
@@ -264,6 +284,8 @@ export function listCollections(db: ColDb, volumeIds: string[], opts: { crossDri
       `SELECT c.id, c.kind, c.status, c.origin, c.name, c.note, c.confidence, c.scope, c.lat, c.lng, c.radius_m,
               c.start_ms, c.end_ms, c.cover_path, c.cover_volume_id, c.updated_at,
               COUNT(f.id) AS n, MIN(f.date) AS min_date, MAX(f.date) AS max_date,
+              MIN(CASE WHEN ${GPS_F} THEN f.lat END) AS b_min_lat, MAX(CASE WHEN ${GPS_F} THEN f.lat END) AS b_max_lat,
+              MIN(CASE WHEN ${GPS_F} THEN f.lng END) AS b_min_lng, MAX(CASE WHEN ${GPS_F} THEN f.lng END) AS b_max_lng,
               group_concat(DISTINCT f.volume_id) AS vols,
               COUNT(cf.path) AS refs,
               SUM(f.volume_id IN (${ph})) AS in_scope
@@ -284,6 +306,13 @@ export function listCollections(db: ColDb, volumeIds: string[], opts: { crossDri
      FROM (SELECT path, volume_id FROM collection_files WHERE collection_id = ? AND state != 'removed' LIMIT 64) cf
      JOIN files f ON f.volume_id = cf.volume_id AND f.path = cf.path AND ${VISIBLE}
      ORDER BY (f.thumb IS NULL OR f.thumb IN ('', 'NO_FILE')), f.date DESC LIMIT 1`
+  )
+  // Evenly spread over the members' rowids, so a long trip's sample is not just its first day.
+  const spotRows = db.prepare(
+    `SELECT f.lat, f.lng FROM collection_files cf
+     JOIN files f ON f.volume_id = cf.volume_id AND f.path = cf.path AND ${VISIBLE} AND ${GPS_F}
+     WHERE cf.collection_id = ? AND cf.state != 'removed'
+     ORDER BY (cf.rowid * 2654435761) % 4294967296 LIMIT 48`
   )
   return rows.map((r) => {
     type Cover = { path: string; volume_id: string; thumb: string | null; ext: string | null }
@@ -311,7 +340,12 @@ export function listCollections(db: ColDb, volumeIds: string[], opts: { crossDri
       coverPath: cover?.path ?? null,
       coverVolumeId: cover?.volume_id ?? null,
       coverThumb: cover?.thumb ?? null,
-      coverExt: cover?.ext ?? null
+      coverExt: cover?.ext ?? null,
+      bounds:
+        typeof r.b_min_lat === 'number'
+          ? { minLat: r.b_min_lat, maxLat: r.b_max_lat as number, minLng: r.b_min_lng as number, maxLng: r.b_max_lng as number }
+          : null,
+      spots: typeof r.b_min_lat === 'number' ? (spotRows.all(r.id) as { lat: number; lng: number }[]).map((p) => [p.lat, p.lng]) : []
     }
   })
 }

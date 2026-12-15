@@ -1,4 +1,5 @@
 import { videoExts } from './validation.ts'
+import { VALID_GPS_SQL } from './geo.ts'
 /**
  * SQL for browsing the library without loading it.
  *
@@ -43,6 +44,12 @@ export interface MapBounds {
   maxLng: number
 }
 
+export interface MapCells {
+  /** Cell width in degrees (clusterCellSize of the zoom the pin was made at). */
+  size: number
+  ids: number[]
+}
+
 export interface LibraryQuery {
   drive: string
   /**
@@ -72,6 +79,17 @@ export interface LibraryQuery {
    * ordering and pagination for free instead of a parallel code path.
    */
   bbox?: MapBounds | null
+  /**
+   * Restricts the query to map cells (see cellId): exactly the files one map
+   * pin counted, even when neighbouring pins were merged into it. A box could
+   * not do that - a merged pin's box also held other pins' files.
+   */
+  cells?: MapCells | null
+  /**
+   * Only the files of one event (collection): an event's "Show on map". Its
+   * members as the Events page counts them - removed ones excluded.
+   */
+  collectionId?: number | null
   /**
    * Folder view: only files under this folder, at any depth. A path prefix
    * ending in a backslash ("C:\Users\me\Pictures\"), taken from the
@@ -187,7 +205,7 @@ export function buildWhere(q: LibraryQuery): { sql: string; params: unknown[] } 
       clauses.push("(instr(lower(path), 'screenshot') > 0 OR instr(lower(path), 'screen shot') > 0)")
       break
     case 'places':
-      clauses.push('lat IS NOT NULL AND lng IS NOT NULL')
+      clauses.push(VALID_GPS_SQL)
       break
     case 'favourites':
       clauses.push('favourited = 1')
@@ -218,13 +236,28 @@ export function buildWhere(q: LibraryQuery): { sql: string; params: unknown[] } 
 
   if (q.bbox) {
     const b = q.bbox
-    clauses.push('lat IS NOT NULL AND lng IS NOT NULL AND lat BETWEEN ? AND ? AND lng BETWEEN ? AND ?')
+    clauses.push(`${VALID_GPS_SQL} AND lat BETWEEN ? AND ? AND lng BETWEEN ? AND ?`)
     params.push(
       Math.min(b.minLat, b.maxLat),
       Math.max(b.minLat, b.maxLat),
       Math.min(b.minLng, b.maxLng),
       Math.max(b.minLng, b.maxLng)
     )
+  }
+
+  if (q.cells) {
+    const { size, ids } = q.cells
+    clauses.push(`${VALID_GPS_SQL} AND ${CELL_ID_SQL} IN (${ids.map(() => '?').join(',') || 'NULL'})`)
+    params.push(size, size, ...ids)
+  }
+
+  if (q.collectionId != null) {
+    // A row-value IN rather than a correlated EXISTS: it needs no alias for the
+    // outer files table, which some callers name f.
+    clauses.push(
+      `(volume_id, path) IN (SELECT cf.volume_id, cf.path FROM collection_files cf WHERE cf.collection_id = ? AND cf.state != 'removed')`
+    )
+    params.push(q.collectionId)
   }
 
   if (q.folder) {
@@ -461,6 +494,42 @@ export function clusterCellSize(zoom: number): number {
   return Math.max(0.00005, (360 / (256 * Math.pow(2, z))) * 70)
 }
 
+/**
+ * Cells are counted from the south-west corner of the world, so the division
+ * is never negative and CAST (which truncates toward zero) floors. Counting
+ * from 0° made the cells touching the equator and Greenwich twice as wide:
+ * -0.5 and +0.5 both truncated to cell 0, and one pin mixed both sides.
+ */
+const CELL_Y_SQL = 'CAST((lat + 90) / ? AS INTEGER)'
+const CELL_X_SQL = 'CAST((lng + 180) / ? AS INTEGER)'
+/** Room for 7.2M columns: the finest cell (0.00005°) across 360°. Ids stay below 2^53. */
+export const CELL_ROW = 8_000_000
+const CELL_ID_SQL = `(${CELL_Y_SQL} * ${CELL_ROW} + ${CELL_X_SQL})`
+
+/**
+ * Collections (not dismissed) with a visible member in these cells, on these
+ * volumes: the events a map pin's photos belong to.
+ */
+export function collectionsInCellsSql(volumeIds: string[], size: number, ids: number[]): { sql: string; params: unknown[] } {
+  const f = (sql: string): string => sql.replace(/\b(lat|lng)\b/g, 'f.$1')
+  return {
+    sql: `SELECT DISTINCT cf.collection_id AS id
+          FROM collection_files cf
+          JOIN collections c ON c.id = cf.collection_id AND c.status != 'dismissed'
+          JOIN files f ON f.volume_id = cf.volume_id AND f.path = cf.path AND f.hidden = 0 AND f.trashed_at IS NULL
+          WHERE cf.state != 'removed'
+            AND f.volume_id IN (${volumeIds.map(() => '?').join(',') || 'NULL'})
+            AND ${f(VALID_GPS_SQL)}
+            AND ${f(CELL_ID_SQL)} IN (${ids.map(() => '?').join(',') || 'NULL'})`,
+    params: [...volumeIds, size, size, ...ids]
+  }
+}
+
+/** A position's cell id at a cell size: stable, and the same number SQL computes. */
+export function cellId(lat: number, lng: number, size: number): number {
+  return Math.trunc((lat + 90) / size) * CELL_ROW + Math.trunc((lng + 180) / size)
+}
+
 /** Ceiling on markers returned for one viewport, whatever the zoom. */
 export const MAX_CLUSTERS = 120
 
@@ -476,15 +545,15 @@ export function mapClustersSql(
 ): { sql: string; params: unknown[] } {
   const where = buildWhere(q)
   return {
-    sql: `SELECT CAST(lat / ? AS INTEGER) AS cy,
-                 CAST(lng / ? AS INTEGER) AS cx,
+    sql: `SELECT ${CELL_Y_SQL} AS cy,
+                 ${CELL_X_SQL} AS cx,
                  COUNT(*) AS n,
                  AVG(lat) AS lat, AVG(lng) AS lng,
                  MIN(lat) AS min_lat, MAX(lat) AS max_lat,
                  MIN(lng) AS min_lng, MAX(lng) AS max_lng,
                  MAX(date) AS max_date
           FROM files
-          WHERE ${where.sql} AND lat IS NOT NULL AND lng IS NOT NULL
+          WHERE ${where.sql} AND ${VALID_GPS_SQL}
           GROUP BY cy, cx
           ORDER BY n DESC
           LIMIT ?`,
@@ -505,15 +574,15 @@ export function clusterThumbsSql(
   const where = buildWhere(q)
   return {
     sql: `SELECT cy, cx, thumb, path, ext FROM (
-            SELECT CAST(lat / ? AS INTEGER) AS cy,
-                   CAST(lng / ? AS INTEGER) AS cx,
+            SELECT ${CELL_Y_SQL} AS cy,
+                   ${CELL_X_SQL} AS cx,
                    thumb, path, ext,
                    ROW_NUMBER() OVER (
-                     PARTITION BY CAST(lat / ? AS INTEGER), CAST(lng / ? AS INTEGER)
+                     PARTITION BY ${CELL_Y_SQL}, ${CELL_X_SQL}
                      ORDER BY (thumb IS NULL) ASC, date DESC, path ASC
                    ) AS rn
             FROM files
-            WHERE ${where.sql} AND lat IS NOT NULL AND lng IS NOT NULL
+            WHERE ${where.sql} AND ${VALID_GPS_SQL}
           ) WHERE rn = 1`,
     params: [cell, cell, cell, cell, ...where.params]
   }

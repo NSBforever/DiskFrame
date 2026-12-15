@@ -1,5 +1,6 @@
 import exifr from 'exifr'
 import { parseExifOffset, wallAtOffset } from './captureTime.ts'
+import { validPosition } from './geo.ts'
 
 /** Capture date and position read from a photo's EXIF. */
 export interface PhotoMeta {
@@ -28,10 +29,13 @@ export async function readPhotoMeta(input: string | Buffer): Promise<PhotoMeta> 
   if (!exif) return { date: null, offsetMin: null, lat: null, lng: null }
   const wall = exif.DateTimeOriginal ? new Date(exif.DateTimeOriginal) : null
   const offsetMin = parseExifOffset(exif.OffsetTimeOriginal)
+  // A broken rational (0/0), an out-of-range value or the chip's (0, 0) "no
+  // fix" is no position at all, never a place on the map.
+  const pos = validPosition(exif.latitude, exif.longitude)
   return {
     date: wall && offsetMin !== null ? wallAtOffset(wall, offsetMin) : wall,
     offsetMin: wall ? offsetMin : null,
-    lat: typeof exif.latitude === 'number' ? exif.latitude : null,
-    lng: typeof exif.longitude === 'number' ? exif.longitude : null
+    lat: pos?.lat ?? null,
+    lng: pos?.lng ?? null
   }
 }
