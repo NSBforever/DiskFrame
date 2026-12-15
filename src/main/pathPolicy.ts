@@ -39,10 +39,23 @@ export async function physicalPath(p: string): Promise<string | null> {
   }
 }
 
+/** Each root's long name, as realpath.native answers: a root given in 8.3 form
+ *  (C:\Users\RUNNER~1\...) never string-matches a resolved path otherwise. */
+const longNames = new Map<string, string>()
+async function withLongNames(roots: string[]): Promise<string[]> {
+  for (const r of roots) {
+    if (longNames.has(r)) continue
+    const long = await physicalPath(r)
+    if (long) longNames.set(r, long)
+  }
+  return [...roots, ...roots.flatMap((r) => longNames.get(r) ?? [])]
+}
+
 /** Whether `p`, followed through links or a subst letter, ends up in a protected root. */
 export async function leadsIntoProtected(p: string, roots: string[]): Promise<boolean> {
+  const all = await withLongNames(roots)
   for (const real of [await canonicalPath(p), await physicalPath(p)]) {
-    if (real && !samePath(real, p) && isSensitive(real, roots)) return true
+    if (real && !samePath(real, p) && isSensitive(real, all)) return true
   }
   return false
 }
