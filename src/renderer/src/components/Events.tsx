@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   CalendarDays,
   Check,
+  Globe2,
   Home,
   Layers,
   MapPin,
@@ -29,7 +30,9 @@ import './Events.css'
  * Events: one place for Google Calendar events (optional), Places, Trips and
  * the user's own collections. Places and Trips are found on this computer from
  * each photo's and video's own GPS and capture time; nothing is looked up
- * online, and a place is a name the user gives it. Suggestions are only
+ * online. A place is named after the town its photos were taken in (from the
+ * cities file bundled with the app) until the user names it; with no town
+ * close enough it is titled by its date, never a guessed name. Suggestions are only
  * suggestions until accepted. Calendar matching reads only drives the user
  * allowed. Tiles are the gallery's own, so opening, favouriting and the
  * context menu behave exactly as they do there.
@@ -41,6 +44,13 @@ type Open = { kind: 'collection'; id: number } | { kind: 'calendar'; drive: stri
 type CalendarDrive = { drive: string; volumeId: string; name: string; allowed: boolean }
 type VolumeInfo = { letter: string | null; mounted: boolean; label: string | null }
 type EventsList = { cards: CollectionCard[]; volumeIds: string[]; prefs: DiscoveryPrefs }
+/** What the map should frame when an event is shown there. */
+export type MapFocus = {
+  bounds: { minLat: number; maxLat: number; minLng: number; maxLng: number }
+  title: string
+  /** The event itself: the map then shows only its files, as its label says. */
+  collectionId: number
+}
 
 // ── Formatting ───────────────────────────────────────────────────────────────
 
@@ -67,8 +77,9 @@ function rangeText(startMs: number | null, endMs: number | null): string | null 
   return `${dayFmt.format(a)} – ${dayFmt.format(b)}`
 }
 function dates(c: CollectionCard): string | null {
-  // Dates the user gave a collection they made win; otherwise the files' own.
-  if (c.origin !== 'auto' && c.startMs != null) return rangeText(c.startMs, c.endMs ?? c.startMs)
+  // Dates the user gave a kept collection win; a suggestion shows its files' own.
+  if (c.status !== 'suggested' && c.startMs != null)
+    return rangeText(c.startMs, c.endMs ?? c.startMs)
   const s = c.minDate ? Date.parse(c.minDate) : c.startMs
   const e = c.maxDate ? Date.parse(c.maxDate) : c.endMs
   return rangeText(s ?? null, e ?? null)
@@ -88,13 +99,26 @@ function coordText(lat: number, lng: number): string {
     `${Math.abs(v).toFixed(3)}° ${v >= 0 ? pos : neg}`
   return `${f(lat, 'N', 'S')}, ${f(lng, 'E', 'W')}`
 }
-/** A name the user gave, else a plain description - never a guessed place name. */
-function displayName(c: Pick<CollectionCard, 'name' | 'kind' | 'startMs' | 'minDate'>): string {
+/**
+ * A name the user gave; else the town the photos were taken in (offline,
+ * only when one is close enough); else when it was. Never a guessed place.
+ */
+function displayName(
+  c: Pick<CollectionCard, 'name' | 'kind' | 'startMs' | 'minDate' | 'placeName'>
+): string {
   if (c.name) return c.name
-  if (c.kind === 'place') return 'Unnamed place'
+  if (c.placeName && c.kind !== 'custom') return c.placeName
   const t = c.minDate ? Date.parse(c.minDate) : c.startMs
   if (c.kind === 'trip') return t ? `Trip · ${monthFmt.format(t)}` : 'Trip'
+  if (c.kind === 'place') return t ? `Place · ${dayFmt.format(t)}` : 'Place'
   return 'Untitled collection'
+}
+/** The quiet location line under a title: what the user wrote, else the town (and region) found offline. */
+function whereText(c: CollectionCard): string | null {
+  if (c.note) return c.note
+  if (!c.placeName) return null
+  // The title already is the town unless the user renamed the event.
+  return c.name ? [c.placeName, c.placeDetail].filter(Boolean).join(' · ') : (c.placeDetail ?? null)
 }
 const CONFIDENCE: Record<string, string> = { high: 'Likely', medium: 'Possible', low: 'Unsure' }
 const refOf = (f: ScannedFile): FileRef | null =>
@@ -193,13 +217,24 @@ function useCover(c: CollectionCard | null): string | null {
 export function EventsSection({
   drive,
   renderTile,
-  onOpenSettings
+  onOpenSettings,
+  onShowOnMap,
+  openCollection
 }: {
   drive: string | null
   renderTile: RenderTile
   onOpenSettings: () => void
+  /** Show an event's photos on the map (Map page). */
+  onShowOnMap?: (f: MapFocus) => void
+  /** Open this collection on arrival (from a place on the map); the nonce lets the same one open twice. */
+  openCollection?: { id: number; nonce: number } | null
 }): React.JSX.Element {
-  const [open, setOpen] = useState<Open | null>(null)
+  const [open, setOpen] = useState<Open | null>(
+    openCollection ? { kind: 'collection', id: openCollection.id } : null
+  )
+  useEffect(() => {
+    if (openCollection) setOpen({ kind: 'collection', id: openCollection.id })
+  }, [openCollection])
   const [scrollTop, setScrollTop] = useState(0)
   const scroller = useRef<HTMLDivElement>(null)
   const volumes = useVolumes()
@@ -249,7 +284,8 @@ export function EventsSection({
     open?.kind === 'collection' ? (list?.cards.find((c) => c.id === open.id) ?? null) : null
   const go = (o: Open): void => {
     const kind = o.kind === 'collection' ? list?.cards.find((c) => c.id === o.id)?.kind : undefined
-    if (kind === 'place' || kind === 'trip') window.api.trackFeature(kind === 'place' ? 'place_opened' : 'trip_opened')
+    if (kind === 'place' || kind === 'trip')
+      window.api.trackFeature(kind === 'place' ? 'place_opened' : 'trip_opened')
     setScrollTop(scroller.current?.scrollTop ?? 0)
     setOpen(o)
     scroller.current?.scrollTo({ top: 0 })
@@ -276,6 +312,7 @@ export function EventsSection({
           onBack={() => setOpen(null)}
           onChanged={reload}
           onOpen={(id) => setOpen({ kind: 'collection', id })}
+          onShowOnMap={onShowOnMap}
         />
       ) : (
         <Landing
@@ -573,6 +610,7 @@ function Card({
   const [loaded, setLoaded] = useState(false)
   const name = displayName(c)
   const when = dates(c)
+  const where = whereText(c)
   const suggested = c.status === 'suggested'
   return (
     <div className={`ev-card-wrap${suggested ? ' is-suggested' : ''}`}>
@@ -580,7 +618,7 @@ function Card({
         type="button"
         className="ev-card"
         onClick={onOpen}
-        aria-label={`${KIND_WORD[c.kind]}: ${name}${when ? `, ${when}` : ''}, ${itemsWord(c.count)}`}
+        aria-label={`${suggested ? 'Suggested ' : ''}${KIND_WORD[c.kind]}: ${name}${when ? `, ${when}` : ''}, ${itemsWord(c.count)}`}
         data-collection={c.id}
       >
         {src && (
@@ -599,12 +637,19 @@ function Card({
           <span className="ev-card-kind">
             <KindIcon kind={c.kind} size={12} />
             {KIND_WORD[c.kind]}
+            {suggested && <span className="ev-suggested-pill">Suggested</span>}
             {suggested && c.confidence && (
               <span className={`ev-conf is-${c.confidence}`}>{CONFIDENCE[c.confidence]}</span>
             )}
           </span>
           <span className="ev-card-title">{name}</span>
           {when && <span className="ev-card-when">{when}</span>}
+          {where && (
+            <span className="ev-card-where">
+              <MapPin size={12} aria-hidden />
+              {where}
+            </span>
+          )}
           <DriveBadges ids={c.volumes} volumes={volumes} />
         </span>
       </button>
@@ -836,7 +881,8 @@ function CollectionPage({
   renderTile,
   onBack,
   onChanged,
-  onOpen
+  onOpen,
+  onShowOnMap
 }: {
   card: CollectionCard
   others: CollectionCard[]
@@ -845,6 +891,7 @@ function CollectionPage({
   onBack: () => void
   onChanged: () => Promise<void>
   onOpen: (id: number) => void
+  onShowOnMap?: (f: MapFocus) => void
 }): React.JSX.Element {
   const [raw, setRaw] = useState<ScannedFile[] | null>(null)
   const [shown, setShown] = useState(PAGE)
@@ -920,13 +967,17 @@ function CollectionPage({
           <div className="ev-hero-when">
             {[dates(c), itemsWord(c.count)].filter(Boolean).join(' · ')}
           </div>
-          {c.note && <div className="ev-hero-where">{c.note}</div>}
+          {whereText(c) && (
+            <div className="ev-hero-where">
+              <MapPin size={13} aria-hidden /> {whereText(c)}
+            </div>
+          )}
           {c.lat != null && c.lng != null && (
             <div
               className="ev-hero-where"
               title="The middle of where these were taken, from their own GPS"
             >
-              <MapPin size={13} aria-hidden /> {coordText(c.lat, c.lng)}
+              {coordText(c.lat, c.lng)}
               {c.kind === 'place' && c.radiusM != null && (
                 <span className="ev-dim">
                   {' '}
@@ -970,8 +1021,18 @@ function CollectionPage({
           </>
         )}
         <button type="button" className="df-button" onClick={() => setDialog('rename')}>
-          <Pencil size={14} /> {c.name ? 'Edit details' : 'Name it'}
+          <Pencil size={14} /> Edit details
         </button>
+        {c.bounds && onShowOnMap && (
+          <button
+            type="button"
+            className="df-button"
+            title="Find these photos and videos on the map"
+            onClick={() => onShowOnMap({ bounds: c.bounds!, title: name, collectionId: c.id })}
+          >
+            <Globe2 size={14} /> Show on map
+          </button>
+        )}
         {mergeTargets.length > 0 && (
           <button type="button" className="df-button" onClick={() => setDialog('merge')}>
             <Merge size={14} /> Merge with…
@@ -1116,7 +1177,13 @@ function CollectionPage({
           word={word}
           onCancel={() => setDialog(null)}
           onSave={async (patch) => {
-            await window.api.collectionUpdate({ id: c.id, ...patch })
+            // Editing a suggestion is keeping it: a kept event is never
+            // reshaped by discovery again, so the user's dates stay.
+            await window.api.collectionUpdate({
+              id: c.id,
+              ...patch,
+              ...(suggested ? { status: 'accepted' as const } : {})
+            })
             setDialog(null)
             await onChanged()
           }}
@@ -1249,17 +1316,24 @@ function DetailsDialog({
 }): React.JSX.Element {
   const [name, setName] = useState(c.name ?? '')
   const [place, setPlace] = useState(c.note ?? '')
-  const datesEditable = c.origin !== 'auto'
-  const [from, setFrom] = useState(toDateInput(datesEditable ? c.startMs : null))
-  const [to, setTo] = useState(toDateInput(datesEditable ? c.endMs : null))
+  // Every event's dates can be set; they start from what is shown now.
+  const fileStart = c.minDate ? Date.parse(c.minDate) : null
+  const fileEnd = c.maxDate ? Date.parse(c.maxDate) : null
+  const kept = c.status !== 'suggested' && c.startMs != null
+  const [initialFrom] = useState(() => toDateInput(kept ? c.startMs : (fileStart ?? c.startMs)))
+  const [initialTo] = useState(() => toDateInput(kept ? c.endMs : (fileEnd ?? c.endMs)))
+  const [from, setFrom] = useState(initialFrom)
+  const [to, setTo] = useState(initialTo)
   const [busy, setBusy] = useState(false)
   return (
     <Modal
       title={c.name ? 'Edit details' : `Name this ${word}`}
       hint={
-        c.kind === 'place'
-          ? 'DiskFrame does not look places up online, so the name is yours to give.'
-          : undefined
+        c.placeName
+          ? `Found offline from the photos’ own location: ${[c.placeName, c.placeDetail].filter(Boolean).join(' · ')}. A name you give wins.`
+          : c.kind === 'place'
+            ? 'No town is close enough to these photos to name it, so the name is yours to give.'
+            : undefined
       }
       onClose={onCancel}
     >
@@ -1269,9 +1343,11 @@ function DetailsDialog({
           e.preventDefault()
           if (busy) return
           setBusy(true)
-          const dates = datesEditable
-            ? { startMs: fromDateInput(from), endMs: fromDateInput(to) ?? fromDateInput(from) }
-            : {}
+          // Only dates the user changed are written: renaming leaves them to the files.
+          const dates =
+            from !== initialFrom || to !== initialTo
+              ? { startMs: fromDateInput(from), endMs: fromDateInput(to) ?? fromDateInput(from) }
+              : {}
           void onSave({ name: name.trim(), note: place.trim() || null, ...dates }).finally(() =>
             setBusy(false)
           )
@@ -1282,7 +1358,7 @@ function DetailsDialog({
           autoFocus
           maxLength={120}
           value={name}
-          placeholder="Name"
+          placeholder={c.placeName ?? 'Name'}
           onChange={(e) => setName(e.target.value)}
           aria-label="Name"
         />
@@ -1290,33 +1366,31 @@ function DetailsDialog({
           className="ev-input"
           maxLength={200}
           value={place}
-          placeholder="Place (optional)"
+          placeholder={c.placeDetail ? `Location (${c.placeDetail})` : 'Location (optional)'}
           onChange={(e) => setPlace(e.target.value)}
-          aria-label="Place"
+          aria-label="Location"
         />
-        {datesEditable && (
-          <div className="ev-dates">
-            <label>
-              <span className="ev-dim">From</span>
-              <input
-                className="ev-input"
-                type="date"
-                value={from}
-                onChange={(e) => setFrom(e.target.value)}
-              />
-            </label>
-            <label>
-              <span className="ev-dim">To</span>
-              <input
-                className="ev-input"
-                type="date"
-                value={to}
-                min={from || undefined}
-                onChange={(e) => setTo(e.target.value)}
-              />
-            </label>
-          </div>
-        )}
+        <div className="ev-dates">
+          <label>
+            <span className="ev-dim">From</span>
+            <input
+              className="ev-input"
+              type="date"
+              value={from}
+              onChange={(e) => setFrom(e.target.value)}
+            />
+          </label>
+          <label>
+            <span className="ev-dim">To</span>
+            <input
+              className="ev-input"
+              type="date"
+              value={to}
+              min={from || undefined}
+              onChange={(e) => setTo(e.target.value)}
+            />
+          </label>
+        </div>
         <div className="ev-modal-foot">
           <button type="button" className="df-button" onClick={onCancel}>
             Cancel

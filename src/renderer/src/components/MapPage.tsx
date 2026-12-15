@@ -3,30 +3,26 @@ import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import './MapPage.css'
 import type { ScannedFile } from '../App'
+import type { CollectionCard } from '../../../main/collections'
+import type { MapCluster } from '../../../main/libraryReads'
 import { useReducedMotionPref } from '../hooks/useReducedMotionPref'
 import { mediaUrl } from '../../../main/mediaUrl'
 import { mergeOverlapping } from '../../../main/mapMerge'
+import {
+  WORLD,
+  WHOLE_GLOBE_ALT,
+  altitudeFor,
+  flatBox,
+  globeQuery,
+  pinKey,
+  type GlobeCamera
+} from '../../../main/mapView'
+import type { MapBounds } from '../../../main/libraryQuery'
 
-export interface MapBounds {
-  minLat: number
-  maxLat: number
-  minLng: number
-  maxLng: number
-}
+export type { MapCluster, MapBounds }
 
-export interface MapCluster {
-  cx: number
-  cy: number
-  count: number
-  lat: number
-  lng: number
-  minLat: number
-  maxLat: number
-  minLng: number
-  maxLng: number
-  thumb: string | null
-  path: string | null
-}
+// three.js and the globe are most of the renderer bundle: loaded only when the globe is shown.
+const GlobeView = React.lazy(() => import('./GlobeView'))
 
 /** The gallery query as the map needs it. Matches the preload bridge's shape. */
 export interface MapQuery {
@@ -36,37 +32,55 @@ export interface MapQuery {
   groupBy: string
   order: string
   bbox?: MapBounds | null
+  cells?: { size: number; ids: number[] } | null
+  collectionId?: number | null
+}
+
+/** One map place: exactly its cells, never a box. */
+type PlaceQuery = MapQuery & { cells: { size: number; ids: number[] } }
+
+/** Frame these photos on arrival (an event's "Show on map"); a new nonce frames again. */
+export interface MapFocusRequest {
+  bounds: MapBounds
+  title: string
+  /** Show only this event's files; "Show everything" lifts it. */
+  collectionId: number
+  nonce: number
 }
 
 export interface MapPageProps {
   /** The gallery's current query, minus any box. Filters and search apply here too. */
   query: MapQuery | null
   onOpenFile: (file: ScannedFile, list: ScannedFile[], e?: React.MouseEvent) => void
+  focus?: MapFocusRequest | null
+  /** Open an event (Events page) from a place's panel. */
+  onOpenEvent?: (id: number) => void
 }
 
 /** How many files a place panel loads at a time. */
 const PLACE_PAGE = 60
-/** A pin's box (see .map-pin); places closer than this on screen are merged. */
+/** A pin's box (see .map-pin / .globe-pin); places closer than this on screen are merged. */
 const PIN_BOX = { w: 56, h: 64 }
-
+const GLOBE_PIN_BOX = { w: 46, h: 46 }
+const MODE_KEY = 'df.mapMode'
 
 function escapeAttr(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
 }
 
-/**
- * A cluster's own extent, widened just enough that a place made of files at a
- * single coordinate still has a box a query can match.
- */
-function clusterBounds(c: MapCluster): MapBounds {
-  const padLat = Math.max((c.maxLat - c.minLat) * 0.08, 0.0004)
-  const padLng = Math.max((c.maxLng - c.minLng) * 0.08, 0.0004)
-  return {
-    minLat: c.minLat - padLat,
-    maxLat: c.maxLat + padLat,
-    minLng: c.minLng - padLng,
-    maxLng: c.maxLng + padLng
+let webglProbe: boolean | undefined
+/** Once per session; the probe's context is released at once, not left for GC. */
+function hasWebGL(): boolean {
+  if (webglProbe !== undefined) return webglProbe
+  try {
+    const c = document.createElement('canvas')
+    const gl = c.getContext('webgl2') || c.getContext('webgl')
+    gl?.getExtension('WEBGL_lose_context')?.loseContext()
+    webglProbe = !!gl
+  } catch {
+    webglProbe = false
   }
+  return webglProbe
 }
 
 const NAV_LABELS: Record<string, string> = {
@@ -87,22 +101,27 @@ function describeFilter(q: MapQuery | null): string | null {
   return parts.length ? parts.join(', ') : null
 }
 
-function placeLabel(c: MapCluster): string {
+function coordLabel(c: { lat: number; lng: number }): string {
   const ns = c.lat >= 0 ? 'N' : 'S'
   const ew = c.lng >= 0 ? 'E' : 'W'
   return `${Math.abs(c.lat).toFixed(3)}° ${ns}, ${Math.abs(c.lng).toFixed(3)}° ${ew}`
 }
 
 /**
- * The map view: thumbnail clusters over a tile map, sized to the viewport.
+ * The map: thumbnail clusters over a flat tile map or a 3D globe.
  *
  * Clusters are computed in SQLite for the visible box and the current zoom, so
- * the renderer never holds a marker or a thumbnail per file - panning a map
- * over a hundred thousand photos costs the same as over a hundred. Every
- * request carries a generation number and late replies from a superseded pan
- * or zoom are dropped rather than painted.
+ * the renderer never holds a marker or a thumbnail per file - panning over a
+ * hundred thousand photos costs the same as over a hundred. Both views draw
+ * the same clusters. Every request carries a generation number and late
+ * replies from a superseded pan, zoom or view are dropped rather than painted.
  */
-export default function MapPage({ query: galleryQuery, onOpenFile }: MapPageProps): React.JSX.Element {
+export default function MapPage({
+  query: galleryQuery,
+  onOpenFile,
+  focus,
+  onOpenEvent
+}: MapPageProps): React.JSX.Element {
   // The map carries the gallery's section and search, but nothing on this page
   // showed it: arriving from Favourites quietly mapped 3 files, from Photos
   // only photos. The filter is named on the map now and can be lifted here.
@@ -111,79 +130,137 @@ export default function MapPage({ query: galleryQuery, onOpenFile }: MapPageProp
   // Remembered per filter, so a different section or search applies again.
   const [liftedFor, setLiftedFor] = useState<string | null>(null)
   const lifted = !!filterLabel && liftedFor === filterKey
-  const query = useMemo<MapQuery | null>(
-    () => (galleryQuery && lifted ? { ...galleryQuery, nav: 'all', search: '' } : galleryQuery),
-    [galleryQuery, lifted]
-  )
+  // An event's "Show on map" narrows the map to that event's files, so the
+  // "Showing <event>" label, the pins and their counts all agree.
+  const [focusCollection, setFocusCollection] = useState<number | null>(null)
+  const query = useMemo<MapQuery | null>(() => {
+    const base = galleryQuery && lifted ? { ...galleryQuery, nav: 'all', search: '' } : galleryQuery
+    return base && focusCollection !== null
+      ? { ...base, nav: 'all', search: '', collectionId: focusCollection }
+      : base
+  }, [galleryQuery, lifted, focusCollection])
   const hostRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<L.Map | null>(null)
   const layerRef = useRef<L.LayerGroup | null>(null)
-  /** Pins on the map, by what they show. A pin whose place is unchanged after a
-   *  zoom or pan is kept as it is - not destroyed and rebuilt with its picture. */
+  /** Pins on the map, by pinKey. A pin whose place is unchanged after a zoom
+   *  or pan is kept as it is - not destroyed and rebuilt with its picture. */
   const pinsRef = useRef(new Map<string, L.Marker>())
   const reducedMotion = useReducedMotionPref()
 
+  const [webgl] = useState(hasWebGL)
+  const [mode, setMode] = useState<'flat' | 'globe'>(() =>
+    webgl && localStorage.getItem(MODE_KEY) === 'globe' ? 'globe' : 'flat'
+  )
+  const [globeTrouble, setGlobeTrouble] = useState<string | null>(null)
   const [clusters, setClusters] = useState<MapCluster[]>([])
   const [loading, setLoading] = useState(true)
   /** null until the first answer, so "no location data" is never shown early. */
   const [anyLocated, setAnyLocated] = useState<boolean | null>(null)
+  const allBoundsRef = useRef<MapBounds | null>(null)
   const [tileTrouble, setTileTrouble] = useState(false)
   const [place, setPlace] = useState<MapCluster | null>(null)
+  const [flyTo, setFlyTo] = useState<(GlobeCamera & { ms?: number }) | null>(null)
+  const [focusTitle, setFocusTitle] = useState<string | null>(null)
+  /** A place whose files are being moved: the next click on the flat map is where they go. */
+  const [moving, setMoving] = useState<{ query: PlaceQuery; count: number } | null>(null)
+  const movingRef = useRef(moving)
+  useEffect(() => {
+    movingRef.current = moving
+  }, [moving])
 
   // Superseded requests must not paint. Bumped on every fetch and on unmount.
   const genRef = useRef(0)
   const debounceRef = useRef<number | undefined>(undefined)
   const queryRef = useRef(query)
   queryRef.current = query
+  const modeRef = useRef(mode)
+  modeRef.current = mode
+  const focusRef = useRef(focus)
+  focusRef.current = focus
   // Where the camera was before a place was opened, so Back can restore it.
   const cameraRef = useRef<{ center: L.LatLng; zoom: number } | null>(null)
+  const globeCamRef = useRef<{
+    pov: GlobeCamera
+    toScreen: (lat: number, lng: number) => { x: number; y: number }
+  } | null>(null)
 
   const queryKey = useMemo(() => JSON.stringify(query ?? null), [query])
 
-  const fetchClusters = useCallback(() => {
+  /** One fetch path for both views: clusters for a zoom and box, merged where pins would overlap on screen. */
+  const request = useCallback(
+    (
+      zoom: number,
+      bbox: MapBounds,
+      toPoint: (lat: number, lng: number) => { x: number; y: number },
+      pin: { w: number; h: number }
+    ) => {
+      const q = queryRef.current
+      if (!q) return
+      const generation = ++genRef.current
+      setLoading(true)
+      window.api
+        .mapClusters(q, zoom, bbox)
+        .then((res) => {
+          if (generation !== genRef.current) return
+          setClusters(mergeOverlapping(res?.clusters ?? [], toPoint, pin))
+          setLoading(false)
+        })
+        .catch(() => {
+          if (generation !== genRef.current) return
+          setClusters([])
+          setLoading(false)
+        })
+    },
+    []
+  )
+
+  const fetchFlat = useCallback(() => {
     const map = mapRef.current
-    const q = queryRef.current
-    if (!map || !q) return
+    if (!map || modeRef.current !== 'flat') return
     const b = map.getBounds()
-    const zoom = map.getZoom()
-    const generation = ++genRef.current
-    setLoading(true)
-    window.api
-      .mapClusters(q, zoom, {
-        minLat: b.getSouth(),
-        maxLat: b.getNorth(),
-        minLng: b.getWest(),
-        maxLng: b.getEast()
-      })
-      .then((res: { clusters?: MapCluster[] }) => {
-        if (generation !== genRef.current) return
-        // Neighbouring grid cells can put their pins on top of each other;
-        // merge those at this zoom so every pin can be seen and clicked.
-        const m = mapRef.current
-        const raw = res?.clusters ?? []
-        setClusters(
-          m ? mergeOverlapping(raw, (lat, lng) => m.latLngToContainerPoint([lat, lng]), PIN_BOX) : raw
-        )
-        setLoading(false)
-      })
-      .catch(() => {
-        if (generation !== genRef.current) return
-        setClusters([])
-        setLoading(false)
-      })
+    request(
+      map.getZoom(),
+      flatBox(b.getSouth(), b.getWest(), b.getNorth(), b.getEast()),
+      (lat, lng) => map.latLngToContainerPoint([lat, lng]),
+      PIN_BOX
+    )
+  }, [request])
+
+  const fetchGlobe = useCallback(() => {
+    const cam = globeCamRef.current
+    if (!cam || modeRef.current !== 'globe') return
+    const { zoom, bbox } = globeQuery(cam.pov, hostRef.current?.clientHeight)
+    request(zoom, bbox, cam.toScreen, GLOBE_PIN_BOX)
+  }, [request])
+
+  /** The globe turns to where the photos are (not 0°, 0°) unless it was opened to show something. */
+  const facePhotos = useCallback(() => {
+    const a = allBoundsRef.current
+    if (!a || focusRef.current || modeRef.current !== 'globe') return
+    setFlyTo({
+      lat: (a.minLat + a.maxLat) / 2,
+      lng: (a.minLng + a.maxLng) / 2,
+      altitude: WHOLE_GLOBE_ALT
+    })
   }, [])
+
+  const refetch = useCallback(
+    () => (modeRef.current === 'globe' ? fetchGlobe() : fetchFlat()),
+    [fetchFlat, fetchGlobe]
+  )
 
   const scheduleFetch = useCallback(() => {
     window.clearTimeout(debounceRef.current)
     // Rapid pans and pinches produce a burst of moveend events; only the
     // settled viewport is worth a query.
-    debounceRef.current = window.setTimeout(fetchClusters, 220)
-  }, [fetchClusters])
+    debounceRef.current = window.setTimeout(fetchFlat, 220)
+  }, [fetchFlat])
 
-  // ── map lifecycle ───────────────────────────────────────────────────
+  // ── flat map lifecycle ──────────────────────────────────────────────
   useEffect(() => {
     const host = hostRef.current
     if (!host || mapRef.current) return
+    const pins = pinsRef.current
     const map = L.map(host, {
       zoomControl: true,
       attributionControl: false,
@@ -200,10 +277,13 @@ export default function MapPage({ query: galleryQuery, onOpenFile }: MapPageProp
     }).setView([20, 0], 2)
     mapRef.current = map
     layerRef.current = L.layerGroup().addTo(map)
+    L.control.attribution({ prefix: false, position: 'bottomright' }).addTo(map)
 
     const tiles = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
       crossOrigin: true,
+      attribution:
+        '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors',
       // Not mid-animation: loading tiles for every in-between zoom step is
       // what stalled the frames; they load once the zoom settles. A wider
       // buffer keeps already-loaded tiles around for panning back.
@@ -219,6 +299,18 @@ export default function MapPage({ query: galleryQuery, onOpenFile }: MapPageProp
 
     map.on('moveend', scheduleFetch)
     map.on('zoomend', scheduleFetch)
+    // Moving a place's files: the clicked spot is their position from now on.
+    const onMapClick = (e: L.LeafletMouseEvent): void => {
+      const m = movingRef.current
+      if (!m) return
+      setMoving(null)
+      const at = e.latlng.wrap()
+      void window.api
+        .setPlaceLocation(m.query, { lat: at.lat, lng: at.lng })
+        .catch(() => undefined)
+        .finally(fetchFlat)
+    }
+    map.on('click', onMapClick)
 
     // The map is built before its flex parent has been laid out, so Leaflet
     // measures a zero-sized container and every bound collapses to a single
@@ -230,7 +322,7 @@ export default function MapPage({ query: galleryQuery, onOpenFile }: MapPageProp
       scheduleFetch()
     })
     ro.observe(host)
-    fetchClusters()
+    fetchFlat()
 
     return () => {
       genRef.current++
@@ -238,22 +330,36 @@ export default function MapPage({ query: galleryQuery, onOpenFile }: MapPageProp
       ro.disconnect()
       map.off('moveend', scheduleFetch)
       map.off('zoomend', scheduleFetch)
+      map.off('click', onMapClick)
       map.remove()
       mapRef.current = null
       layerRef.current = null
-      pinsRef.current.clear()
+      pins.clear()
     }
     // Built once. Reduced-motion changes are picked up on the next mount,
     // which is the right trade for not tearing the map down mid-interaction.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // Switching views: drop the other view's pins (their screen positions mean nothing here) and ask again.
+  useEffect(() => {
+    localStorage.setItem(MODE_KEY, mode)
+    setClusters([])
+    setPlace(null)
+    if (mode === 'flat') {
+      mapRef.current?.invalidateSize({ animate: false })
+      fetchFlat()
+    } else {
+      facePhotos()
+      fetchGlobe()
+    }
+  }, [mode, fetchFlat, fetchGlobe, facePhotos])
+
   // Re-query when the gallery's filter or search changes.
   useEffect(() => {
-    if (!mapRef.current) return
     setAnyLocated(null)
-    fetchClusters()
-  }, [queryKey, fetchClusters])
+    refetch()
+  }, [queryKey, refetch])
 
   // "No location data" is about the library, not about this viewport, so it is
   // decided by a separate unbounded look rather than by an empty pan.
@@ -261,21 +367,32 @@ export default function MapPage({ query: galleryQuery, onOpenFile }: MapPageProp
     if (!query) return
     let cancelled = false
     window.api
-      .mapClusters(query, 1, { minLat: -90, maxLat: 90, minLng: -180, maxLng: 180 })
-      .then((res: { clusters?: MapCluster[] }) => {
+      .mapClusters(query, 1, WORLD)
+      .then((res) => {
         if (cancelled) return
-        const found = (res?.clusters ?? []).length > 0
-        setAnyLocated(found)
-        // Frame everything that does have coordinates, once.
+        const all = res?.clusters ?? []
+        setAnyLocated(all.length > 0)
+        if (!all.length) return
+        allBoundsRef.current = {
+          minLat: Math.min(...all.map((c) => c.minLat)),
+          maxLat: Math.max(...all.map((c) => c.maxLat)),
+          minLng: Math.min(...all.map((c) => c.minLng)),
+          maxLng: Math.max(...all.map((c) => c.maxLng))
+        }
+        facePhotos()
+        // Frame everything that does have coordinates, once - unless the map
+        // was opened to show something in particular.
         const map = mapRef.current
-        if (found && map) {
+        if (map && !focusRef.current) {
+          const a = allBoundsRef.current
           map.invalidateSize({ animate: false })
-          const all = res!.clusters!
-          const bounds = L.latLngBounds(
-            [Math.min(...all.map((c) => c.minLat)), Math.min(...all.map((c) => c.minLng))],
-            [Math.max(...all.map((c) => c.maxLat)), Math.max(...all.map((c) => c.maxLng))]
+          map.fitBounds(
+            [
+              [a.minLat, a.minLng],
+              [a.maxLat, a.maxLng]
+            ],
+            { padding: [56, 56], maxZoom: 12, animate: false }
           )
-          map.fitBounds(bounds, { padding: [56, 56], maxZoom: 12, animate: false })
         }
       })
       .catch(() => {
@@ -284,26 +401,69 @@ export default function MapPage({ query: galleryQuery, onOpenFile }: MapPageProp
     return () => {
       cancelled = true
     }
-  }, [queryKey, query])
+  }, [queryKey, query, facePhotos])
 
-  // ── markers ─────────────────────────────────────────────────────────
+  // An event's "Show on map": frame its photos in whichever view is showing.
+  useEffect(() => {
+    if (!focus) return
+    const b = focus.bounds
+    setFocusTitle(focus.title)
+    setFocusCollection(focus.collectionId)
+    setPlace(null)
+    const map = mapRef.current
+    if (map) {
+      map.invalidateSize({ animate: false })
+      map.fitBounds(
+        [
+          [b.minLat, b.minLng],
+          [b.maxLat, b.maxLng]
+        ],
+        { padding: [80, 80], maxZoom: 15, animate: false }
+      )
+    }
+    setFlyTo({
+      lat: (b.minLat + b.maxLat) / 2,
+      lng: (b.minLng + b.maxLng) / 2,
+      altitude: altitudeFor(b)
+    })
+  }, [focus])
+
+  // ── flat markers ────────────────────────────────────────────────────
   const openCluster = useCallback((c: MapCluster) => {
     const map = mapRef.current
-    if (map) cameraRef.current = { center: map.getCenter(), zoom: map.getZoom() }
+    if (map && modeRef.current === 'flat')
+      cameraRef.current = { center: map.getCenter(), zoom: map.getZoom() }
+    if (modeRef.current === 'globe') {
+      const alt = globeCamRef.current?.pov.altitude ?? WHOLE_GLOBE_ALT
+      setFlyTo({ lat: c.lat, lng: c.lng, altitude: Math.min(alt, 0.9) })
+    }
     setPlace(c)
   }, [])
+
+  // The open place's pins: itself, or after a zoom re-clusters it, every pin
+  // standing inside the ground it covered.
+  const selectedKeys = useMemo(() => {
+    if (!place) return new Set<string>()
+    const inside = (c: MapCluster): boolean =>
+      c.lat >= place.minLat &&
+      c.lat <= place.maxLat &&
+      c.lng >= place.minLng &&
+      c.lng <= place.maxLng
+    return new Set(clusters.filter((c) => pinKey(c) === pinKey(place) || inside(c)).map(pinKey))
+  }, [place, clusters])
 
   useEffect(() => {
     const map = mapRef.current
     const layer = layerRef.current
     if (!map || !layer) return
+    const pins = pinsRef.current
+    const shown = mode === 'flat' ? clusters : []
     // Every settled zoom or pan brings a fresh cluster list. Rebuilding every
     // pin from it made each one blink and reload its picture; now only pins
-    // whose place changed are removed or added (measured below in the commit).
-    const pins = pinsRef.current
+    // whose place changed are removed or added.
     const keep = new Set<string>()
-    for (const c of clusters) {
-      const key = `${c.lat.toFixed(6)},${c.lng.toFixed(6)},${c.count},${c.thumb ?? ''}`
+    for (const c of shown) {
+      const key = pinKey(c)
       keep.add(key)
       if (pins.has(key)) continue
       const badge =
@@ -319,11 +479,9 @@ export default function MapPage({ query: galleryQuery, onOpenFile }: MapPageProp
           iconAnchor: [28, 64]
         }),
         keyboard: true,
-        title: `${c.count.toLocaleString()} file${c.count === 1 ? '' : 's'} near ${placeLabel(c)}`
+        title: `${c.count.toLocaleString()} file${c.count === 1 ? '' : 's'} near ${coordLabel(c)}`
       })
-
-      // A pin is a place: clicking it shows every file there. Zooming in to
-      // split a place stays on the wheel and the +/- control.
+      // A pin is a place: clicking it shows exactly the files it counted.
       marker.on('click', () => openCluster(c))
       marker.addTo(layer)
       pins.set(key, marker)
@@ -333,23 +491,118 @@ export default function MapPage({ query: galleryQuery, onOpenFile }: MapPageProp
       layer.removeLayer(marker)
       pins.delete(key)
     }
-  }, [clusters, reducedMotion, openCluster])
+  }, [clusters, mode, openCluster])
+
+  // The open place's pin wears the red accent.
+  useEffect(() => {
+    for (const [key, marker] of pinsRef.current) {
+      marker
+        .getElement()
+        ?.querySelector('.map-pin')
+        ?.classList.toggle('is-selected', selectedKeys.has(key))
+      marker.setZIndexOffset(selectedKeys.has(key) ? 1000 : 0)
+    }
+  }, [selectedKeys, clusters])
 
   const closePlace = useCallback(() => {
     setPlace(null)
     const map = mapRef.current
     const cam = cameraRef.current
-    if (map && cam) {
+    if (map && cam && modeRef.current === 'flat') {
       map.setView(cam.center, cam.zoom, { animate: !reducedMotion })
       cameraRef.current = null
     }
   }, [reducedMotion])
 
+  const showEverything = useCallback(() => {
+    setPlace(null)
+    setFocusTitle(null)
+    setFocusCollection(null)
+    const a = allBoundsRef.current
+    if (modeRef.current === 'globe') {
+      const pov = globeCamRef.current?.pov
+      setFlyTo({
+        lat: a ? (a.minLat + a.maxLat) / 2 : (pov?.lat ?? 20),
+        lng: a ? (a.minLng + a.maxLng) / 2 : (pov?.lng ?? 0),
+        altitude: WHOLE_GLOBE_ALT
+      })
+    } else if (a && mapRef.current) {
+      mapRef.current.fitBounds(
+        [
+          [a.minLat, a.minLng],
+          [a.maxLat, a.maxLng]
+        ],
+        { padding: [56, 56], maxZoom: 12, animate: !reducedMotion }
+      )
+    }
+  }, [reducedMotion])
+
+  const onGlobeCamera = useCallback(
+    (pov: GlobeCamera, toScreen: (lat: number, lng: number) => { x: number; y: number }) => {
+      globeCamRef.current = { pov, toScreen }
+      fetchGlobe()
+    },
+    [fetchGlobe]
+  )
+  const onGlobeFail = useCallback((why: string) => {
+    setGlobeTrouble(why)
+    setMode('flat')
+  }, [])
+
   const total = useMemo(() => clusters.reduce((n, c) => n + c.count, 0), [clusters])
 
+  // A corrected place: its panel closes (its files are elsewhere now) and the pins are re-read.
+  const placeChanged = useCallback(() => {
+    setPlace(null)
+    cameraRef.current = null
+    refetch()
+  }, [refetch])
+  // Picking a spot is a click on the flat map, so the globe hands over to it.
+  const startMove = useCallback((q: PlaceQuery, count: number) => {
+    setPlace(null)
+    setMode('flat')
+    setMoving({ query: q, count })
+  }, [])
+
+  // A position restored from the viewer's Info panel, over this map.
+  useEffect(() => {
+    window.addEventListener('df-locations-changed', placeChanged)
+    return () => window.removeEventListener('df-locations-changed', placeChanged)
+  }, [placeChanged])
+
+  useEffect(() => {
+    if (!moving) return
+    const k = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      e.stopPropagation()
+      setMoving(null)
+    }
+    window.addEventListener('keydown', k, true)
+    return () => window.removeEventListener('keydown', k, true)
+  }, [moving])
+
   return (
-    <div className="map-page">
-      <div ref={hostRef} className="map-canvas" />
+    <div className={`map-page is-${mode}${moving ? ' map-picking' : ''}`}>
+      <div ref={hostRef} className="map-canvas" aria-hidden={mode !== 'flat'} />
+
+      {mode === 'globe' && (
+        <div className="map-globe">
+          <GlobeBoundary onFail={onGlobeFail}>
+            <React.Suspense fallback={<div className="map-globe-loading">Loading the globe…</div>}>
+              <GlobeView
+                clusters={clusters}
+                selectedKeys={selectedKeys}
+                onPick={openCluster}
+                onCamera={onGlobeCamera}
+                flyTo={flyTo}
+                reducedMotion={reducedMotion}
+                onFail={onGlobeFail}
+              />
+            </React.Suspense>
+          </GlobeBoundary>
+        </div>
+      )}
 
       {anyLocated === false && (
         <div className="map-empty">
@@ -369,74 +622,183 @@ export default function MapPage({ query: galleryQuery, onOpenFile }: MapPageProp
         </div>
       )}
 
-      {filterLabel && (
-        <div className="map-overlay map-filter" role="status">
-          <span>{lifted ? 'Showing all files' : `Showing ${filterLabel}`}</span>
+      {anyLocated !== false && (
+        <div className="map-overlay map-modes" role="group" aria-label="Map view">
           <button
             type="button"
-            className="map-btn"
+            className={`map-mode${mode === 'flat' ? ' is-active' : ''}`}
+            aria-pressed={mode === 'flat'}
+            onClick={() => setMode('flat')}
+          >
+            Map
+          </button>
+          <button
+            type="button"
+            className={`map-mode${mode === 'globe' ? ' is-active' : ''}`}
+            aria-pressed={mode === 'globe'}
+            disabled={!webgl}
+            title={
+              webgl
+                ? 'A 3D globe of the same places'
+                : 'The globe needs WebGL, which is not available on this computer'
+            }
             onClick={() => {
-              setPlace(null)
-              setLiftedFor(lifted ? null : filterKey)
+              setGlobeTrouble(null)
+              setMode('globe')
             }}
           >
-            {lifted ? `Only ${filterLabel.replace(/ only/, '')}` : 'Show all'}
+            Globe
+          </button>
+          <button
+            type="button"
+            className="map-mode"
+            onClick={showEverything}
+            title="Show every place again"
+          >
+            {mode === 'globe' ? 'Whole globe' : 'Everything'}
           </button>
         </div>
       )}
 
-      {tileTrouble && anyLocated !== false && (
+      {(filterLabel || focusTitle) && (
+        <div className="map-overlay map-filter" role="status">
+          <span>
+            {focusTitle
+              ? `Showing ${focusTitle}`
+              : lifted
+                ? 'Showing all files'
+                : `Showing ${filterLabel}`}
+          </span>
+          {focusTitle ? (
+            <button type="button" className="map-btn" onClick={showEverything}>
+              Show everything
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="map-btn"
+              onClick={() => {
+                setPlace(null)
+                setLiftedFor(lifted ? null : filterKey)
+              }}
+            >
+              {lifted ? `Only ${filterLabel!.replace(/ only/, '')}` : 'Show all'}
+            </button>
+          )}
+        </div>
+      )}
+
+      {globeTrouble && (
+        <div className="map-overlay map-tile-warning" role="status">
+          The globe could not start ({globeTrouble}) - showing the flat map.
+        </div>
+      )}
+      {!globeTrouble && tileTrouble && mode === 'flat' && anyLocated !== false && (
         <div className="map-overlay map-tile-warning">
           Map tiles unavailable — places are still plotted
         </div>
       )}
 
+      {moving && (
+        <div className="map-overlay map-move-hint" role="status">
+          <span>
+            Click where{' '}
+            {moving.count === 1
+              ? 'this file was'
+              : `these ${moving.count.toLocaleString()} files were`}{' '}
+            taken
+          </span>
+          <button type="button" className="map-btn" onClick={() => setMoving(null)}>
+            Cancel
+          </button>
+        </div>
+      )}
+
       {place && (
         <PlacePanel
+          key={pinKey(place)}
           cluster={place}
           query={query}
-          onClose={closePlace}
+          onClose={mode === 'globe' ? showEverything : closePlace}
+          backLabel={mode === 'globe' ? 'Whole globe' : 'Back to map'}
           onOpenFile={onOpenFile}
+          onOpenEvent={onOpenEvent}
+          onChanged={placeChanged}
+          onStartMove={startMove}
         />
       )}
     </div>
   )
 }
 
+/** A globe that throws while starting (no GPU, driver trouble) hands over to the flat map. */
+class GlobeBoundary extends React.Component<
+  { onFail: (why: string) => void; children: React.ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false }
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true }
+  }
+  componentDidCatch(e: unknown): void {
+    this.props.onFail(e instanceof Error ? e.message : 'unknown error')
+  }
+  render(): React.ReactNode {
+    return this.state.failed ? null : this.props.children
+  }
+}
+
+const dayFmt = new Intl.DateTimeFormat(undefined, {
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric'
+})
+
 /**
- * The files at one place, read a page at a time through the ordinary library
- * query with a box attached - so grouping, ordering and pagination are the
- * same code the gallery uses.
+ * The files at one place: exactly the files its pin counted (its map cells),
+ * read a page at a time through the ordinary library query - so grouping,
+ * ordering and pagination are the same code the gallery uses. Also the place's
+ * name (offline) and the events its photos are in.
  */
 function PlacePanel({
   cluster,
   query,
   onClose,
-  onOpenFile
+  backLabel,
+  onOpenFile,
+  onOpenEvent,
+  onChanged,
+  onStartMove
 }: {
   cluster: MapCluster
   query: MapQuery | null
   onClose: () => void
+  backLabel: string
   onOpenFile: (file: ScannedFile, list: ScannedFile[], e?: React.MouseEvent) => void
+  onOpenEvent?: (id: number) => void
+  /** The place's files were given another position, or none. */
+  onChanged: () => void
+  onStartMove: (q: PlaceQuery, count: number) => void
 }): React.JSX.Element {
+  const [fixing, setFixing] = useState(false)
   const [rows, setRows] = useState<ScannedFile[]>([])
   const [total, setTotal] = useState(cluster.count)
   const [busy, setBusy] = useState(false)
+  const [label, setLabel] = useState<{ title: string; detail: string | null } | null>(null)
+  const [events, setEvents] = useState<CollectionCard[]>([])
   const genRef = useRef(0)
 
-  const boxedQuery = useMemo(
-    () => (query ? { ...query, bbox: clusterBounds(cluster) } : null),
-    [query, cluster]
-  )
+  const cells = useMemo(() => ({ size: cluster.cell, ids: cluster.ids }), [cluster])
+  const cellQuery = useMemo(() => (query ? { ...query, bbox: null, cells } : null), [query, cells])
 
   const loadMore = useCallback(
     (from: number) => {
-      if (!boxedQuery) return
+      if (!cellQuery) return
       const generation = genRef.current
       setBusy(true)
       window.api
-        .libraryPage(boxedQuery, from, PLACE_PAGE)
-        .then((res: { rows?: ScannedFile[] }) => {
+        .libraryPage(cellQuery, from, PLACE_PAGE)
+        .then((res) => {
           if (generation !== genRef.current) return
           setRows((prev) => (from === 0 ? (res?.rows ?? []) : prev.concat(res?.rows ?? [])))
           setBusy(false)
@@ -446,42 +808,128 @@ function PlacePanel({
           setBusy(false)
         })
     },
-    [boxedQuery]
+    [cellQuery]
   )
 
   useEffect(() => {
     genRef.current++
-    setRows([])
-    if (!boxedQuery) return
+    if (!cellQuery) return
     const generation = genRef.current
     window.api
-      .librarySummary(boxedQuery)
-      .then((res: { total?: number }) => {
+      .librarySummary(cellQuery)
+      .then((res) => {
         if (generation !== genRef.current) return
         setTotal(res?.total ?? cluster.count)
       })
       .catch(() => undefined)
     loadMore(0)
-  }, [boxedQuery, loadMore, cluster.count])
+  }, [cellQuery, loadMore, cluster.count])
+
+  // Name and events: each answer only for the place it was asked about (the panel is keyed by pin).
+  useEffect(() => {
+    let live = true
+    void window.api.placeLabel([[cluster.lat, cluster.lng]]).then((l) => live && setLabel(l))
+    if (query?.drive)
+      void window.api.eventsInCells(query.drive, cells).then((e) => live && setEvents(e ?? []))
+    return () => {
+      live = false
+    }
+  }, [cluster.lat, cluster.lng, cells, query?.drive])
 
   return (
     <aside className="map-overlay map-place" aria-label="Files at this place">
       <div className="map-place-head">
         <div className="map-place-title">
-          {placeLabel(cluster)}
+          {label?.title ?? coordLabel(cluster)}
           <div className="map-place-sub">
             {total.toLocaleString()} file{total === 1 ? '' : 's'}
+            {label ? ` · ${[label.detail, coordLabel(cluster)].filter(Boolean).join(' · ')}` : ''}
           </div>
         </div>
         <button type="button" className="map-btn" onClick={onClose}>
-          Back to map
+          {backLabel}
         </button>
+      </div>
+
+      {events.length > 0 && (
+        <div className="map-place-events" aria-label="Events here">
+          {events.slice(0, 12).map((e) => (
+            <button
+              key={e.id}
+              type="button"
+              className={`map-event-chip${e.status === 'suggested' ? ' is-suggested' : ''}`}
+              disabled={!onOpenEvent}
+              onClick={() => onOpenEvent?.(e.id)}
+              title={e.status === 'suggested' ? 'Suggested event' : 'Event'}
+            >
+              <span className="map-event-name">
+                {e.name ??
+                  e.placeName ??
+                  (e.kind === 'trip' ? 'Trip' : e.kind === 'place' ? 'Place' : 'Collection')}
+              </span>
+              {e.minDate && (
+                <span className="map-event-when">{dayFmt.format(Date.parse(e.minDate))}</span>
+              )}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* A position can only be as right as the file that carries it: a laptop
+          camera writes the Windows location guess. The owner fixes it here, in
+          DiskFrame only - the files themselves are never changed. Applies to
+          exactly this place's cells: the files listed below. */}
+      <div className="map-place-fix">
+        {!fixing ? (
+          <button type="button" className="map-btn map-btn-quiet" onClick={() => setFixing(true)}>
+            Wrong location?
+          </button>
+        ) : (
+          <>
+            <div className="map-place-fix-note">
+              Fix where{' '}
+              {total === 1 ? 'this file appears' : `these ${total.toLocaleString()} files appear`}{' '}
+              on the map. Only DiskFrame changes; your files are not edited.
+            </div>
+            <div className="map-place-fix-actions">
+              <button
+                type="button"
+                className="map-btn"
+                disabled={!cellQuery}
+                onClick={() => cellQuery && onStartMove(cellQuery, total)}
+              >
+                Move to the right spot
+              </button>
+              <button
+                type="button"
+                className="map-btn"
+                disabled={!cellQuery}
+                onClick={() => {
+                  if (!cellQuery) return
+                  void window.api
+                    .setPlaceLocation(cellQuery, null)
+                    .catch(() => undefined)
+                    .finally(onChanged)
+                }}
+              >
+                Remove from map
+              </button>
+              <button
+                type="button"
+                className="map-btn map-btn-quiet"
+                onClick={() => setFixing(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          </>
+        )}
       </div>
 
       <div className="map-place-grid">
         {rows.map((f) => (
           <button
-            key={f.path}
+            key={`${f.volume_id ?? ''}|${f.path}`}
             type="button"
             className="map-place-tile"
             title={f.name}

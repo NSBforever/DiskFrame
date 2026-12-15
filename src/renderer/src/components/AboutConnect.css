@@ -46,6 +46,19 @@
   opacity: 0.55;
 }
 
+.about-credits {
+  margin: 14px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--app-fg-dim, #8a8a8f);
+}
+
+.about-credits a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .about-footline {
   display: flex;
   align-items: center;

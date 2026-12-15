@@ -700,9 +700,33 @@
   width: 100%;
   height: 100%;
 }
+/* A suggestion reads as "not yours yet": dashed glass edge, a quieter cover
+   and a Suggested pill; kept events are solid and full colour. */
 .ev-card-wrap.is-suggested > .ev-card {
-  outline: 1.5px dashed rgba(255, 255, 255, 0.28);
+  outline: 1.5px dashed rgba(255, 255, 255, 0.34);
   outline-offset: -1.5px;
+}
+.ev-card-wrap.is-suggested .ev-card-img.is-loaded {
+  filter: saturate(0.7) brightness(0.92);
+}
+.ev-card-wrap.is-suggested .ev-card:hover .ev-card-img.is-loaded {
+  filter: none;
+}
+.ev-suggested-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  letter-spacing: 0.3px;
+  text-transform: none;
+  background: rgba(18, 18, 22, 0.42);
+  backdrop-filter: blur(14px) saturate(1.6);
+  -webkit-backdrop-filter: blur(14px) saturate(1.6);
+  border: 1px dashed rgba(255, 255, 255, 0.4);
+}
+.ev-card-where {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .ev-card-decide {
   position: absolute;

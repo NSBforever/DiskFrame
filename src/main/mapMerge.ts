@@ -10,6 +10,8 @@
 
 export interface PlaceLike {
   count: number
+  /** Cells the place stands for; a merge keeps every one, so opening it reads exactly its files. */
+  ids: number[]
   lat: number
   lng: number
   minLat: number
@@ -45,11 +47,16 @@ export function mergeOverlapping<T extends PlaceLike>(
       }
       const k = next[at]
       const n = k.count + p.count
+      // Across the antimeridian (179° and -179°, side by side on a globe) the
+      // average is taken the short way round, not through 0°.
+      const pLng = p.lng - k.lng > 180 ? p.lng - 360 : k.lng - p.lng > 180 ? p.lng + 360 : p.lng
+      const lng = (k.lng * k.count + pLng * p.count) / n
       next[at] = {
         ...k,
         count: n,
+        ids: [...k.ids, ...p.ids],
         lat: (k.lat * k.count + p.lat * p.count) / n,
-        lng: (k.lng * k.count + p.lng * p.count) / n,
+        lng: lng > 180 ? lng - 360 : lng < -180 ? lng + 360 : lng,
         minLat: Math.min(k.minLat, p.minLat),
         maxLat: Math.max(k.maxLat, p.maxLat),
         minLng: Math.min(k.minLng, p.minLng),

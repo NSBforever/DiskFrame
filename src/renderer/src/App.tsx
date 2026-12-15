@@ -1,6 +1,4 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
-import L from 'leaflet'
-import 'leaflet/dist/leaflet.css'
 import { Virtuoso } from 'react-virtuoso'
 
 // ─── BROWSER MOCKS FOR TESTING & WEB ENVIRONMENT ──────────────────────────────────
@@ -100,9 +98,6 @@ if (typeof window !== 'undefined' && !window.api) {
 
 
 import MediaViewer, { findTileBox } from './components/media-viewer/MediaViewer'
-// three.js and the globe are most of the renderer bundle and only the Places
-// globe uses them; loading them on demand keeps them out of startup parsing.
-const GlobeView = React.lazy(() => import('./components/GlobeView'))
 import SearchAgent from './components/SearchAgent'
 import DriveSelectionView from './components/DriveSelectionView'
 import DropOverlay from './components/DropOverlay'
@@ -110,7 +105,7 @@ import { dropSummary } from '../../main/dropImport'
 import { startFileDrag } from './dragPreview'
 import PhotoGrid from './components/PhotoGrid'
 import MagneticDock from './components/MagneticDock'
-import MapPage from './components/MapPage'
+import MapPage, { type MapFocusRequest } from './components/MapPage'
 import { videoExts } from '../../main/validation'
 import UnresolvedFolders from './components/UnresolvedFolders'
 import AppearanceSetting from './components/AppearanceSetting'
@@ -541,79 +536,6 @@ function YearThumb({ path }: { path: string }): React.JSX.Element {
   return <img src={src} alt="" loading="lazy" decoding="async" onError={() => setErr(true)} />
 }
 
-function MapView({ files, onOpen }: { files: ScannedFile[]; onOpen: (f: ScannedFile, list: ScannedFile[], e?: React.MouseEvent) => void }): React.JSX.Element {
-  const mapRef = useRef<HTMLDivElement>(null)
-  const mapInstanceRef = useRef<L.Map | null>(null)
-  const geoFiles = files.filter(f => f.lat && f.lng)
-
-  useEffect(() => {
-    if (!mapRef.current) return
-    if (mapInstanceRef.current) { mapInstanceRef.current.remove(); mapInstanceRef.current = null }
-
-    const map = L.map(mapRef.current, { zoomControl: true, attributionControl: false }).setView([20, 0], 2)
-    mapInstanceRef.current = map
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map)
-
-    const grouped: Record<string, ScannedFile[]> = {}
-    geoFiles.forEach(file => {
-      if (!file.lat || !file.lng) return
-      const key = `${Math.round(file.lat * 10) / 10},${Math.round(file.lng * 10) / 10}`
-      if (!grouped[key]) grouped[key] = []
-      grouped[key].push(file)
-    })
-
-    Object.entries(grouped).forEach(([, clusterFiles]) => {
-      const first = clusterFiles[0]
-      if (!first.lat || !first.lng) return
-      const count = clusterFiles.length
-      const hasThumb = !!first.thumb
-      const iconHtml = hasThumb
-        ? `<div style="width:44px;height:44px;border-radius:4px;overflow:hidden;border:2px solid #e11d2e;box-shadow:none;position:relative;"><img src="${mediaUrl(first.thumb!)}" style="width:100%;height:100%;object-fit:cover;" />${count > 1 ? `<div style="position:absolute;bottom:2px;right:2px;background:rgba(225,29,46,0.9);color:#fff;font-size:9px;font-weight:700;border-radius:2px;padding:1px 3px;">${count}</div>` : ''}</div>`
-        : `<div style="width:36px;height:36px;border-radius:4px;background:#e11d2e;border:2px solid #fff;box-shadow:none;display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;font-weight:700;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:white;"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg></div>`
-      const icon = L.divIcon({ html: iconHtml, className: '', iconSize: hasThumb ? [44, 44] : [36, 36], iconAnchor: hasThumb ? [22, 44] : [18, 36] })
-      const marker = L.marker([first.lat, first.lng], { icon })
-      const thumbsHtml = clusterFiles.slice(0, 4).map(f => {
-        const src = f.thumb ? mediaUrl(f.thumb) : ''
-        return src ? `<img src="${src}" style="width:56px;height:56px;object-fit:cover;border-radius:4px;" />` : `<div style="width:56px;height:56px;background:#222226;border-radius:4px;display:flex;align-items:center;justify-content:center;font-size:18px;">${videoExts.includes(f.ext.toLowerCase()) ? '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--app-fg-dim, #8a8a8f);"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="2" y1="7" x2="7" y2="7"/><line x1="2" y1="7" x2="7" y2="7"/><line x1="2" y1="17" x2="7" y2="17"/><line x1="17" y1="17" x2="22" y2="17"/><line x1="17" y1="7" x2="22" y2="7"/></svg>' : '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--app-fg-dim, #8a8a8f);"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>'}</div>`
-      }).join('')
-      marker.bindPopup(`<div style="font-size:12px;min-width:140px;font-family:system-ui,sans-serif;"><div style="font-weight:600;margin-bottom:6px;color:var(--app-fg, #f2f2f0);">${count} file${count > 1 ? 's' : ''}</div><div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:6px;">${thumbsHtml}</div><div style="font-size:10px;color:var(--app-fg-dim, #8a8a8f);">${new Date(first.date).toLocaleDateString()}</div>${count > 4 ? `<div style="font-size:10px;color:#e11d2e;margin-top:2px;">+${count - 4} more</div>` : ''}</div>`, { maxWidth: 200 })
-      
-      marker.on('click', (e) => {
-        if (count > 1) {
-          map.setView([first.lat!, first.lng!], map.getZoom() + 2)
-        } else {
-          onOpen(first, clusterFiles, e.originalEvent as any)
-        }
-      })
-      marker.addTo(map)
-    })
-
-    if (geoFiles.length > 0) {
-      const lats = geoFiles.map(f => f.lat!)
-      const lngs = geoFiles.map(f => f.lng!)
-      map.fitBounds(L.latLngBounds([Math.min(...lats), Math.min(...lngs)], [Math.max(...lats), Math.max(...lngs)]), { padding: [40, 40], maxZoom: 12 })
-    }
-
-    return () => { map.remove(); mapInstanceRef.current = null }
-  }, [files, geoFiles, onOpen])
-
-  return (
-    <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
-      {geoFiles.length === 0 ? (
-        <div style={{ flex: 1, background: 'var(--app-surface, var(--app-surface, #111114))', borderRadius: '4px', border: '1px solid rgba(255,255,255,0.04)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '12px' }}>
-          <MapIcon size={48} style={{ color: 'var(--app-fg-muted, #52525b)' }} />
-          <div style={{ fontSize: '13px', color: 'var(--app-fg-dim, #8a8a8f)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '1px' }}>No Location Information</div>
-          <div style={{ fontSize: '11px', color: 'var(--app-fg-muted, #52525b)' }}>Photos with GPS EXIF metadata will be plotted here.</div>
-        </div>
-      ) : (
-        <div ref={mapRef} style={{ flex: 1, borderRadius: '4px', overflow: 'hidden', minHeight: '400px', border: '1px solid rgba(255,255,255,0.05)' }} />
-      )}
-    </div>
-  )
-}
-
-
-
 // ─── MEMOIZED SCROLL CONTENT AREA TO ISOLATE RE-RENDERS ───────────────────────
 const MainContentArea: React.FC<{
   activeNav: string
@@ -623,14 +545,6 @@ const MainContentArea: React.FC<{
   selectedDrive: string | null
   drives: DriveInfo[]
   handleDriveClick: (name: string) => void
-  /**
-   * A bounded list of rows, for the few views that need a list rather than a
-   * viewport: the map, the globe and the search overlay. Empty unless one of
-   * them is open. `rowListTruncated` says the library is larger than this, so
-   * those views can say so instead of presenting a slice as the whole drive.
-   */
-  rowList: ScannedFile[]
-  rowListTruncated: boolean
   favourites: Set<string>
   /** Every favourite row across all drives, already filtered by the main process. */
   favRecords: ScannedFile[]
@@ -689,8 +603,6 @@ const MainContentArea: React.FC<{
   onStartFullscreenChange: (on: boolean) => void
   unresolvedKey: number
   libraryState: 'idle' | 'loading' | 'ready'
-  /** Discovery is still running, so every count on screen is a lower bound. */
-  discovering: boolean
   /** True once the lightweight group summary confirms this drive has files -
    *  long before the full row fetch (driveFiles) completes. Lets the grid
    *  itself appear promptly without waiting on that slower fetch. */
@@ -705,6 +617,12 @@ const MainContentArea: React.FC<{
   driveOpened: { drive: string; indexed: number; needsInitialScan: boolean; identityUnresolved: boolean } | null
   onReconcile: () => void
   onCancelScan: () => void
+  /** Frame an event's photos on the map (set by Events, read by the map). */
+  mapFocus: MapFocusRequest | null
+  onShowOnMap: (f: Omit<MapFocusRequest, 'nonce'>) => void
+  /** Open this event on the Events page (from a place on the map). */
+  eventOpen: { id: number; nonce: number } | null
+  onOpenEvent: (id: number) => void
 }> = React.memo(({
   activeNav,
   activeView,
@@ -713,8 +631,6 @@ const MainContentArea: React.FC<{
   selectedDrive,
   drives,
   handleDriveClick,
-  rowList,
-  rowListTruncated,
   favourites,
   favRecords,
   selected,
@@ -764,14 +680,16 @@ const MainContentArea: React.FC<{
   onStartFullscreenChange,
   unresolvedKey,
   libraryState,
-  discovering,
   librarySummaryHasData,
   runtimeMode,
   driveOpened,
   onReconcile,
-  onCancelScan
+  onCancelScan,
+  mapFocus,
+  onShowOnMap,
+  eventOpen,
+  onOpenEvent
 }) => {
-  const [placesSubView, setPlacesSubView] = useState<'map' | 'globe'>('map')
   const [windowWidth, setWindowWidth] = useState(window.innerWidth)
 
   const virtuosoRef = useRef<any>(null)
@@ -1265,6 +1183,8 @@ const MainContentArea: React.FC<{
       <EventsSection
         drive={selectedDrive}
         onOpenSettings={onOpenSettings}
+        onShowOnMap={onShowOnMap}
+        openCollection={eventOpen}
         renderTile={(f: ScannedFile, list: ScannedFile[], size: number) => (
           <FileTile
             file={f}
@@ -1308,13 +1228,13 @@ const MainContentArea: React.FC<{
 
   if (activeNav === 'diskusage' && selectedDrive) return <DiskUsagePage drive={selectedDrive} />
 
-  if (activeNav === 'map') {
+  if (activeNav === 'map' || activeNav === 'places' || (activeView === 'Map' && activeNav !== 'archive' && activeNav !== 'trash' && activeNav !== 'settings')) {
     return (
       <div
         className="view-transition-enter"
         style={{ flex: 1, minHeight: 0, padding: '16px 20px 104px', display: 'flex' }}
       >
-        <MapPage query={libraryQuery} onOpenFile={handleTileOpen} />
+        <MapPage query={libraryQuery} onOpenFile={handleTileOpen} focus={mapFocus} onOpenEvent={onOpenEvent} />
       </div>
     )
   }
@@ -1702,74 +1622,6 @@ const MainContentArea: React.FC<{
         </div>
       )}
 
-      {/* Places Map View featuring Map/Globe toggle */}
-      {!scanning && activeNav === 'places' && (
-        <div style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column', gap: '10px' }} className="view-transition-enter">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexShrink: 0 }}>
-            <div style={{ fontSize: '10px', color: 'var(--app-fg-dim, #8a8a8f)', textTransform: 'uppercase', letterSpacing: '1px', fontWeight: 700 }}>
-              📍 {rowList.length.toLocaleString()}{rowListTruncated || discovering ? '+' : ''} Mapped Coordinates
-            </div>
-            <div style={{ display: 'flex', background: 'var(--app-surface, var(--app-surface, #111113))', borderRadius: '4px', padding: '2px', border: '1px solid rgba(255,255,255,0.04)' }}>
-              <button
-                onClick={() => setPlacesSubView('map')}
-                style={{
-                  padding: '4px 12px',
-                  borderRadius: '3px',
-                  border: 'none',
-                  fontSize: '10px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  background: placesSubView === 'map' ? 'rgba(225,29,46,0.15)' : 'transparent',
-                  color: placesSubView === 'map' ? '#e11d2e' : 'var(--app-fg-dim, #8a8a8f)',
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.5px',
-                  transition: 'transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1)'
-                }}
-                onMouseDown={e => e.currentTarget.style.transform = 'scale(0.95)'}
-                onMouseUp={e => e.currentTarget.style.transform = 'scale(1)'}
-              >
-                Map
-              </button>
-              <button
-                onClick={() => setPlacesSubView('globe')}
-                style={{
-                  padding: '4px 12px',
-                  borderRadius: '3px',
-                  border: 'none',
-                  fontSize: '10px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  background: placesSubView === 'globe' ? 'rgba(225,29,46,0.15)' : 'transparent',
-                  color: placesSubView === 'globe' ? '#e11d2e' : 'var(--app-fg-dim, #8a8a8f)',
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.5px',
-                  transition: 'transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1)'
-                }}
-                onMouseDown={e => e.currentTarget.style.transform = 'scale(0.95)'}
-                onMouseUp={e => e.currentTarget.style.transform = 'scale(1)'}
-              >
-                Globe
-              </button>
-            </div>
-          </div>
-          <div style={{ flex: 1, minHeight: 0 }}>
-            {placesSubView === 'map' ? (
-              <MapView files={rowList} onOpen={(f, list, e) => handleTileOpen(f, list, e)} />
-            ) : (
-              <React.Suspense fallback={null}>
-                <GlobeView files={rowList} onOpen={(f, list) => handleTileOpen(f, list)} />
-              </React.Suspense>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Map View tab */}
-      {!scanning && activeView === 'Map' && activeNav !== 'places' && activeNav !== 'archive' && activeNav !== 'trash' && (
-        <div style={{ height: 'calc(100vh - 120px)' }} className="view-transition-enter">
-          <MapView files={rowList} onOpen={(f, list, e) => handleTileOpen(f, list, e)} />
-        </div>
-      )}
     </div>
   )
 })
@@ -1857,6 +1709,25 @@ export default function App(): React.JSX.Element {
   const lightboxRef = useRef<typeof lightbox>(null)
   lightboxRef.current = lightbox
   const [activeView, setActiveView] = useState('Grid')
+  // Events and the map share one dataset: an event's "Show on map" frames its
+  // photos there; a place's event chip opens that event. A nonce makes the
+  // same request act again.
+  const [mapFocus, setMapFocus] = useState<MapFocusRequest | null>(null)
+  const [eventOpen, setEventOpen] = useState<{ id: number; nonce: number } | null>(null)
+  const showOnMap = useCallback((f: Omit<MapFocusRequest, 'nonce'>) => {
+    setMapFocus({ ...f, nonce: Date.now() })
+    setActiveView('Grid')
+    setActiveNav('map')
+  }, [])
+  const openEvent = useCallback((id: number) => {
+    setEventOpen({ id, nonce: Date.now() })
+    setActiveNav('events')
+  }, [])
+  // A request belongs to the trip that made it: leaving the page drops it.
+  useEffect(() => {
+    if (activeNav !== 'map') setMapFocus(null)
+    if (activeNav !== 'events') setEventOpen(null)
+  }, [activeNav])
   // All Files' folder view: the folder being browsed (null = the drive's root).
   // In Grid/Timeline it limits the gallery to that folder.
   const [browseFolder, setBrowseFolder] = useState<string | null>(null)
@@ -2585,11 +2456,10 @@ export default function App(): React.JSX.Element {
     [libraryEnsureRange]
   )
 
-  // The map, the globe and the search overlay are the only views that need a
-  // list of rows rather than a viewport. They get a bounded one, read on demand
-  // and only while one of them is open - never a standing copy of the drive.
-  const needsRowList = activeNav === 'places' || activeView === 'Map' || showAiOverlay
-  const geoOnly = activeNav === 'places' || activeView === 'Map'
+  // The search overlay is the only view that needs a list of rows rather than
+  // a viewport (the map clusters in SQLite). It gets a bounded one, read on
+  // demand and only while it is open - never a standing copy of the drive.
+  const needsRowList = showAiOverlay
   const [rowList, setRowList] = useState<{ rows: ScannedFile[]; truncated: boolean }>({
     rows: [],
     truncated: false
@@ -2601,16 +2471,13 @@ export default function App(): React.JSX.Element {
       return
     }
     let cancelled = false
-    // Places and the map want files that actually have coordinates; the search
-    // overlay wants whatever the current filter holds.
-    const q = geoOnly ? { ...libraryQuery, nav: 'places' } : libraryQuery
-    void libraryFetchRange(0, library.total, q).then((res) => {
+    void libraryFetchRange(0, library.total, libraryQuery).then((res) => {
       if (!cancelled) setRowList(res)
     })
     return () => {
       cancelled = true
     }
-  }, [needsRowList, geoOnly, libraryQuery, libraryFetchRange, library.state, library.total])
+  }, [needsRowList, libraryQuery, libraryFetchRange, library.state, library.total])
   // The cheap summary knowing there is at least one file is enough to show
   // the grid - it does not need to wait for the slower full-row driveFiles
   // fetch. total === 0 is left alone here (falls through to the existing
@@ -3564,8 +3431,6 @@ export default function App(): React.JSX.Element {
           selectedDrive={selectedDrive}
           drives={drives}
           handleDriveClick={handleDriveClick}
-          rowList={rowList.rows}
-          rowListTruncated={rowList.truncated}
           favourites={favourites}
           selected={selected}
           handleTileOpen={handleTileOpen}
@@ -3616,12 +3481,15 @@ export default function App(): React.JSX.Element {
           onStartFullscreenChange={handleStartFullscreenChange}
           unresolvedKey={unresolvedKey}
           libraryState={libraryState}
-          discovering={scanning}
           librarySummaryHasData={librarySummaryHasData}
           runtimeMode={runtimeMode}
           driveOpened={driveOpened}
           onReconcile={handleReconcile}
           onCancelScan={handleCancelScan}
+          mapFocus={mapFocus}
+          onShowOnMap={showOnMap}
+          eventOpen={eventOpen}
+          onOpenEvent={openEvent}
         />
         )}
 

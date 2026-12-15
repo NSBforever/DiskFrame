@@ -221,3 +221,35 @@ test('only reliable capture times with real coordinates are read, videos include
   // 05:00 UTC at +05:30 is 10:30 on the 4th, the photo's own local day.
   assert.equal(offset.day, Math.floor((Date.parse(at) + 330 * 60_000) / DAY))
 })
+
+// ── Never one event across distant places ──────────────────────────────────
+
+test('a Mysore weekend straight into a Goa week is two trips, each holding only its own photos', () => {
+  const base = routine([BLR_HOME], 0, 200)
+  const mysore = [...shoot(MYSORE, 100, 8), ...shoot(MYSORE, 101, 8)]
+  const goa = [...shoot(GOA, 102, 8), ...shoot(GOA, 103, 8), ...shoot(GOA, 104, 8)]
+  const t = trips([...base, ...mysore, ...goa])
+  assert.equal(t.length, 2, t.map((x) => `${x.members.length}@${x.lat.toFixed(2)},${x.lng.toFixed(2)}`).join(' '))
+  const m = t.find((x) => near(x, MYSORE, 5))!
+  const g = t.find((x) => near(x, GOA, 5))!
+  assert.deepEqual(new Set(m.members.map((x) => x.path)), new Set(mysore.map((x) => x.path)))
+  assert.deepEqual(new Set(g.members.map((x) => x.path)), new Set(goa.map((x) => x.path)))
+})
+
+test('photos with the same timestamps at two far-apart places never share a trip or a place', () => {
+  const base = routine([BLR_HOME], 0, 200)
+  const a = [...shoot(GOA, 120, 10), ...shoot(GOA, 121, 10)]
+  const b = [...shoot(DELHI, 120, 10, 40, 'VOL-B'), ...shoot(DELHI, 121, 10, 40, 'VOL-B')]
+  // Same capture times, one camera per place.
+  b.forEach((x, i) => (x.t = a[i].t))
+  const all = [...base, ...a, ...b]
+  for (const groups of [trips(all), discoverPlaces(all)]) {
+    for (const g of groups) {
+      const paths = new Set(g.members.map((x) => x.path))
+      const inA = a.some((x) => paths.has(x.path))
+      const inB = b.some((x) => paths.has(x.path))
+      assert.ok(!(inA && inB), `${g.kind} at ${g.lat.toFixed(2)},${g.lng.toFixed(2)} mixes Goa and Delhi`)
+    }
+  }
+  assert.equal(trips(all).length, 2)
+})
