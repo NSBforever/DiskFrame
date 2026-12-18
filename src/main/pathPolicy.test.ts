@@ -191,3 +191,39 @@ test('subst: a drive letter mapped into a protected folder is neither a destinat
 test('subst: an ordinary drive letter is still a destination', async () => {
   assert.ok('dir' in (await checkDestination(undefined, drive, roots)))
 })
+
+// ── network drive: a letter mapped to this PC's own admin share (\\localhost\C$\...) ──
+// Resolves to a UNC path, which never string-matches a local root. Briefly maps
+// free letters to the test's system\ and elsewhere\ folders, then removes them.
+test('network drive: a share of this PC leading into a protected folder is refused', async (t) => {
+  const free = [...'IHGFEDBA'].map((c) => c + ':').filter((d) => !fs.existsSync(d + '\\'))
+  if (free.length < 2) return t.skip('no free drive letters')
+  const share = (p: string): string => `\\\\localhost\\${p[0]}$${p.slice(2)}`
+  const mapped: string[] = []
+  try {
+    for (const [letter, folder] of [
+      [free[0], system],
+      [free[1], elsewhere]
+    ]) {
+      try {
+        execFileSync('net', ['use', letter, share(folder), '/persistent:no'], { stdio: 'ignore' })
+        mapped.push(letter)
+      } catch {
+        return t.skip('the admin share \\\\localhost\\C$ is not reachable here')
+      }
+    }
+    const [toSystem, toElsewhere] = mapped
+    assert.deepEqual(await checkDestination(undefined, toSystem, roots), {
+      error: 'DiskFrame does not copy into system or app folders'
+    })
+    const p = toSystem + '\\secret.mp4'
+    assert.equal(await playbackRefusal(p, p, () => true, roots), 'Not a file DiskFrame can open')
+    assert.ok(
+      'dir' in (await checkDestination(undefined, toElsewhere, roots)),
+      'an ordinary folder is still a destination'
+    )
+  } finally {
+    for (const l of mapped) execFileSync('net', ['use', l, '/delete', '/y'], { stdio: 'ignore' })
+  }
+  for (const l of mapped) assert.ok(!fs.existsSync(l + '\\'), 'test letter removed')
+})

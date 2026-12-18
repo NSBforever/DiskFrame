@@ -130,16 +130,13 @@ test('transfers take only indexed media as sources', () => {
     'picked folders must be recorded as approved'
   )
   // A copy cut off mid-file must not leave a truncated file under the real name.
-  const copy = src.slice(
-    src.indexOf('async function copyToFreeName'),
-    src.indexOf('async function freeName')
+  // Behaviour is covered in partFiles.test.ts; this pins that transfers use it.
+  assert.equal(
+    (src.match(/copyToFreeName\(real, destRoot, parts\)/g) ?? []).length,
+    2,
+    'copies and cross-drive moves go through a journaled .dfpart name'
   )
-  assert.ok(
-    /copyFile\(src, part,/.test(copy) &&
-      /rename\(part, dest\)/.test(copy) &&
-      /unlink\(part\)/.test(copy),
-    'copies go through a .dfpart name'
-  )
+  assert.ok(!src.includes('fs.promises.copyFile('), 'no transfer copies straight to the real name')
 })
 
 // Audit 2026-12, C-1: ffmpeg and ffprobe parse untrusted files from every drive.

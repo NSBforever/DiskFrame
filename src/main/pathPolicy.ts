@@ -51,13 +51,39 @@ async function withLongNames(roots: string[]): Promise<string[]> {
   return [...roots, ...roots.flatMap((r) => longNames.get(r) ?? [])]
 }
 
-/** Whether `p`, followed through links or a subst letter, ends up in a protected root. */
+/** Whether `p`, followed through links, a subst letter or a network drive, ends up in a protected root. */
 export async function leadsIntoProtected(p: string, roots: string[]): Promise<boolean> {
   const all = await withLongNames(roots)
-  for (const real of [await canonicalPath(p), await physicalPath(p)]) {
+  const physical = await physicalPath(p)
+  for (const real of [await canonicalPath(p), physical]) {
     if (real && !samePath(real, p) && isSensitive(real, all)) return true
   }
-  return false
+  return !!physical && physical.startsWith('\\\\') && (await uncIntoProtected(physical, all))
+}
+
+/** A volume's serial number (what fs.stat calls dev), or null if `p` cannot be read. */
+async function volumeSerial(p: string): Promise<bigint | null> {
+  return (await fs.promises.stat(p, { bigint: true }).catch(() => null))?.dev ?? null
+}
+
+/**
+ * A mapped network drive resolves to a UNC path, which never string-matches a
+ * local root. SMB does not pass file IDs through, but it does pass the volume
+ * serial, so a share served by this PC from the volume that holds a protected
+ * root is recognised whatever the host is called. An admin share (\\host\C$\x
+ * is C:\x) is checked as the local path; any other share on that volume is
+ * refused, because where its folder is cannot be read without admin rights.
+ * Shares on other volumes, and real remote ones, are not affected.
+ */
+async function uncIntoProtected(unc: string, roots: string[]): Promise<boolean> {
+  const serial = await volumeSerial(unc)
+  if (serial === null) return false
+  const protectedSerials = await Promise.all(roots.map(volumeSerial))
+  if (!protectedSerials.includes(serial)) return false
+  const admin = /^\\\\[^\\]+\\([a-z])\$(\\.*)?$/i.exec(unc)
+  if (!admin || (await volumeSerial(`${admin[1]}:\\`)) !== serial) return true
+  const local = `${admin[1]}:${admin[2] ?? '\\'}`
+  return isSensitive((await physicalPath(local)) ?? local, roots)
 }
 
 const norm = (p: string): string => p.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()

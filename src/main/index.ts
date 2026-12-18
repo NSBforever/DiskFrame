@@ -28,6 +28,7 @@ import { runEjectHelper } from './driveEject'
 import { canOfferEject, refusalMessage, vetoMessage, type EjectHelperResult } from './ejectPolicy'
 import { ffmpegExe } from './mediaTools'
 import { approveFolder, checkDestination, hasLinkBelow, leadsIntoProtected, playbackRefusal, sensitiveRoots } from './pathPolicy'
+import { copyToFreeName, freeName, partJournal } from './partFiles'
 import {
   spawnScanUtilityProcess,
   cancelScanUtilityProcess,
@@ -274,6 +275,10 @@ if (safeMode.enabled && safeMode.disableGpu) {
 // applies what the last one found and, once settled, finds out for the next.
 // Not in safe mode: a diagnostic session runs Chromium's own defaults.
 const gpuChoicePath = join(app.getPath('userData'), 'gpu-choice.json')
+
+// Unfinished copies (.dfpart) left on a drive that was unplugged or by a closed
+// app; deleted once their drive is back (see partFiles.ts and sendDrivesNow).
+const parts = partJournal(join(app.getPath('userData'), 'pending-parts.json'))
 
 // Per volume, the index format it was last fully walked at (see indexFormat.ts).
 const indexFormatPath = join(app.getPath('userData'), 'index-format.json')
@@ -883,6 +888,11 @@ async function sendDrivesNow(): Promise<void> {
     const mounted = new Set(letters)
     for (const l of letters) primeVolumeCache(l, volumes.get(l) ?? null)
     for (const known of knownDriveLetters) if (!mounted.has(known)) primeVolumeCache(known, null)
+    // A drive that just appeared (every drive, at the first poll) may hold an
+    // unfinished copy from when it was unplugged or the app was closed.
+    if (parts.pending().length && letters.some((l) => !mountedBefore.has(l))) {
+      void parts.sweep().then((n) => n && diag('transfer', `deleted ${n} unfinished cop${n === 1 ? 'y' : 'ies'} (.dfpart)`))
+    }
     trackOpenDriveMount(mounted)
 
     // Not every drive letter is storage. Windows hands out a letter for a SUBST
@@ -2982,40 +2992,8 @@ app.whenReady().then(() => {
   // Copy and move differ only in the filesystem call and how the index row is
   // carried over, so they share one implementation. Both used to open their own
   // better-sqlite3 connection alongside the scanner's, which meant two writers
-  // on one WAL database for the duration of a transfer.
-  /**
-   * Copies `src` to a name that does not exist yet in `dir`: "IMG_1.JPG", then
-   * "IMG_1 (1).JPG"... COPYFILE_EXCL makes the check and the write one step,
-   * so nothing already at the destination is ever overwritten. Asynchronous:
-   * a synchronous copy ran on this thread, which also routes input, so
-   * transferring a few gigabytes of video froze the window until it finished.
-   */
-  async function copyToFreeName(src: string, dir: string): Promise<string> {
-    // Copied under a temporary name, renamed once complete: a copy cut off by
-    // an unplugged drive leaves a .dfpart file the library ignores, never a
-    // truncated photo under its real name (SMB preallocates the full size).
-    const part = join(dir, `${basename(src)}.${process.pid}-${Date.now()}.dfpart`)
-    try {
-      await fs.promises.copyFile(src, part, fs.constants.COPYFILE_EXCL)
-      const dest = await freeName(src, dir)
-      await fs.promises.rename(part, dest)
-      return dest
-    } catch (err) {
-      await fs.promises.unlink(part).catch(() => {})
-      throw err
-    }
-  }
-
-  /** A name that does not exist yet in `dir`, for a same-volume rename. */
-  async function freeName(src: string, dir: string): Promise<string> {
-    const ext = extname(src)
-    const stem = basename(src, ext)
-    for (let n = 0; n < 1000; n++) {
-      const dest = join(dir, n === 0 ? `${stem}${ext}` : `${stem} (${n})${ext}`)
-      if (!(await fs.promises.access(dest).then(() => true, () => false))) return dest
-    }
-    throw new Error('No free file name at the destination')
-  }
+  // on one WAL database for the duration of a transfer. Copies go through a
+  // journaled .dfpart name (partFiles.ts).
 
   // Stopping is only ever between files: a file is either wholly at its
   // destination or not there at all, and a move's original is removed only
@@ -3157,7 +3135,7 @@ app.whenReady().then(() => {
           if (!(await fs.promises.access(real).then(() => true, () => false))) throw new Error('Source file does not exist')
 
           if (mode === 'copy') {
-            const dest = await copyToFreeName(real, destRoot)
+            const dest = await copyToFreeName(real, destRoot, parts)
             if (basename(dest) !== basename(real)) renamed++
             bytesWritten += (await fs.promises.stat(dest).catch(() => null))?.size ?? 0
             record(() => recordCopiedFile(src, dest, drive))
@@ -3170,7 +3148,7 @@ app.whenReady().then(() => {
               if ((renameErr as NodeJS.ErrnoException).code !== 'EXDEV') throw renameErr
               // Across drives a move is a copy and a delete. The original goes
               // only once the copy is complete; a short copy is removed instead.
-              dest = await copyToFreeName(real, destRoot)
+              dest = await copyToFreeName(real, destRoot, parts)
               const [a, b] = await Promise.all([fs.promises.stat(real), fs.promises.stat(dest)])
               if (a.size !== b.size) {
                 await fs.promises.unlink(dest).catch(() => {})
