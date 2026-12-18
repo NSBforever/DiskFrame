@@ -17,3 +17,4 @@ Claude outputs/
 /out_log.txt
 /eslint*.json
 /test_thumb*.jpg
+dist-store

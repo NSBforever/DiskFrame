@@ -1,0 +1,45 @@
+# Microsoft Store build (MSIX). Pipeline A - the direct-download installer
+# (Pipeline B) is electron-builder.yml and is not changed by this file.
+#
+#   npm run build:store          -> dist-store/*.appx (unsigned; scripts/build-store.cjs)
+#
+# The package is uploaded unsigned to Partner Center; Microsoft re-signs it
+# after certification. Identity values come from Partner Center
+# (Product management -> Product identity) through environment variables, so
+# no account-specific value is committed:
+#   MSSTORE_IDENTITY_NAME   Package/Identity/Name           e.g. 12345NSBforever.DiskFrame
+#   MSSTORE_PUBLISHER       Package/Identity/Publisher      e.g. CN=XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
+#   MSSTORE_PUBLISHER_NAME  Package/Properties/PublisherDisplayName
+#
+# A Store copy never runs electron-updater (updater.ts checks
+# process.windowsStore): the Store installs its updates.
+extends: ./electron-builder.yml
+directories:
+  buildResources: build
+  output: dist-store
+win:
+  target:
+    - target: appx
+      arch:
+        - x64
+appx:
+  # identityName, publisher, publisherDisplayName: set by scripts/build-store.cjs
+  # from the MSSTORE_* variables above.
+  applicationId: DiskFrame
+  displayName: DiskFrame
+  backgroundColor: '#111114'
+  languages:
+    - en-US
+  # unvirtualizedResources needs Windows 10 1903 (build 18362).
+  minVersion: 10.0.18362.0
+  maxVersionTested: 10.0.26100.0
+  customManifestPath: build/AppxManifest.store.xml
+  # The Store updates this copy, never electron-updater.
+  electronUpdaterAware: false
+publish: null
+# Windows Kits 10.0.26100 (makeappx, signtool) instead of the 2016 winCodeSign
+# set: the manifest uses 1903+ and Windows 11 schemas (desktop6,
+# virtualization), and the old signtool cannot sign MSIX at all.
+# electron-builder pins this download's SHA-256.
+toolsets:
+  winCodeSign: '1.1.0'

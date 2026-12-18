@@ -35,7 +35,7 @@ export interface UpdateState {
   /** False for the portable build: it can be told about a version but cannot replace itself. */
   canInstall: boolean
   /** Why `unsupported`. */
-  reason?: 'development' | 'safe-mode'
+  reason?: 'development' | 'safe-mode' | 'store'
   /** The newer version's release notes as plain text (see releaseNotesText). */
   notes?: string
 }
@@ -181,7 +181,10 @@ export function updateChip(state: UpdateState): {
 } {
   switch (state.phase) {
     case 'unsupported':
-      return { label: state.reason === 'safe-mode' ? 'Off' : 'Development build', tone: 'neutral' }
+      return {
+        label: state.reason === 'safe-mode' ? 'Off' : state.reason === 'store' ? 'Microsoft Store' : 'Development build',
+        tone: 'neutral'
+      }
     case 'idle':
       return { label: 'Not checked', tone: 'neutral' }
     case 'checking':
@@ -204,7 +207,11 @@ export function statusLine(state: UpdateState, now: number): string {
   const ago = (t: number): string => timeAgo(t, now)
   switch (state.phase) {
     case 'unsupported':
-      return state.reason === 'safe-mode' ? 'Updates are off in diagnostic mode.' : 'This is a development build; it does not check for updates.'
+      return state.reason === 'safe-mode'
+        ? 'Updates are off in diagnostic mode.'
+        : state.reason === 'store'
+          ? `DiskFrame ${state.currentVersion}. Microsoft Store keeps this copy up to date.`
+          : 'This is a development build; it does not check for updates.'
     case 'idle':
       return `DiskFrame ${state.currentVersion}. Not checked yet.`
     case 'checking':

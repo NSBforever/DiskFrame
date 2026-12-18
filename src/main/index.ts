@@ -1135,7 +1135,9 @@ app.whenReady().then(() => {
     return fileResponse(filePath, request.headers.get('range'))
   })
 
-  electronApp.setAppUserModelId('com.electron')
+  // A Microsoft Store (MSIX) copy takes its identity from the package; overriding it
+  // would split its taskbar button and notifications from the Start menu entry.
+  if (!process.windowsStore) electronApp.setAppUserModelId('com.electron')
   app.on('browser-window-created', (_, window) => {
     optimizer.watchWindowShortcuts(window)
   })
