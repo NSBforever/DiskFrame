@@ -248,6 +248,8 @@ export interface ScannedFile {
   volume_id?: string | null
   /** All Drives: this row's drive is not the one mounted at its letter now (set by the main process). */
   offline?: boolean
+  /** Duplicates: why this copy is likely needed where it is (an app's or project's folder). */
+  needed?: string
 }
 
 const photoExts = ['.jpg', '.jpeg', '.png', '.webp', '.heic']

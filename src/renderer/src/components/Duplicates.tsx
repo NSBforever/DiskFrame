@@ -5,6 +5,7 @@ import { ALL_DRIVES_KEY } from '../../../main/libraryQuery'
 import { formatBytes as formatSize } from '../../../main/treemap'
 import type { ScannedFile } from '../App'
 import type { RenderTile } from './Events'
+import ScanRing from './ScanRing'
 import './Duplicates.css'
 
 /**
@@ -12,7 +13,9 @@ import './Duplicates.css'
  * Drives), found by duplicatesWorker.ts. In each set one copy is kept (the
  * oldest, by default) and the others are marked; "Move to Trash" sends the
  * marked ones to DiskFrame Trash, where they can be restored for 30 days.
- * A set can never have every copy marked.
+ * A set can never have every copy marked. Copies inside an installed app or a
+ * code project (file.needed, from the main process) are kept unless the user
+ * marks them: the program looks for them at that path.
  */
 
 const keyOf = (f: ScannedFile): string => `${f.volume_id ?? ''}|${f.path}`
@@ -127,11 +130,11 @@ export default function DuplicatesPage({
   )
   const markedBytes = markedFiles.reduce((n, f) => n + f.size, 0)
 
-  const trashMarked = async (): Promise<void> => {
+  const trash = async (files: ScannedFile[]): Promise<void> => {
     setTrashing(true)
     try {
-      await onTrash(markedFiles)
-      const gone = new Set(markedFiles.map(keyOf))
+      await onTrash(files)
+      const gone = new Set(files.map(keyOf))
       show(groups.map((g) => g.filter((f) => !gone.has(keyOf(f)))).filter((g) => g.length > 1))
     } finally {
       setTrashing(false)
@@ -169,7 +172,7 @@ export default function DuplicatesPage({
             <button
               className="df-button df-button-primary"
               disabled={trashing}
-              onClick={() => void trashMarked()}
+              onClick={() => void trash(markedFiles)}
             >
               <Trash2 size={14} aria-hidden="true" />
               Move {markedFiles.length.toLocaleString()}{' '}
@@ -179,7 +182,16 @@ export default function DuplicatesPage({
         </div>
       </header>
 
-      {running && (
+      {running && status !== 'done' && (
+        <ScanRing pct={progress.total ? pct : undefined} label="Comparing files">
+          <span>
+            {progress.done.toLocaleString()} of {progress.total.toLocaleString()} same-size files ·{' '}
+            {formatSize(progress.bytes)} read
+          </span>
+        </ScanRing>
+      )}
+
+      {running && status === 'done' && (
         <div className="dup-progress" role="status">
           <div className="dup-bar">
             <div style={{ width: `${pct}%` }} />
@@ -216,53 +228,79 @@ export default function DuplicatesPage({
         <>
           <p className="dup-summary">
             {groups.length.toLocaleString()} {groups.length === 1 ? 'set' : 'sets'} of duplicates ·{' '}
-            {formatSize(groups.reduce((n, g) => n + g[0].size * (g.length - 1), 0))} can be freed.
-            The oldest copy of each is kept; use Keep and Remove to change.
+            {formatSize(markedBytes)} marked to free. The oldest copy of each is kept, and so is
+            every copy inside an installed app or a code project, which needs it where it is. Use
+            Keep and Remove to change, then move one set or all of them to Trash.
           </p>
           <Virtuoso
             className="dup-list"
             data={groups}
             computeItemKey={(_, g) => keyOf(g[0])}
-            itemContent={(_, g) => (
-              <section className="dup-group">
-                <div className="dup-group-head">
-                  {g.length} copies · {formatSize(g[0].size)} each
-                </div>
-                <div className="dup-items">
-                  {(expanded.has(keyOf(g[0])) ? g : g.slice(0, SHOWN)).map((f) => {
-                    const remove = marked.has(keyOf(f))
-                    return (
-                      <div key={keyOf(f)} className={`dup-item${remove ? ' is-marked' : ''}`}>
-                        <div className="dup-tile">{renderTile(f, g, 150)}</div>
-                        <div className="dup-path" title={f.path}>
-                          {folderOf(f.path)}
-                        </div>
-                        <button
-                          className={`dup-choice${remove ? ' is-marked' : ''}`}
-                          aria-pressed={remove}
-                          onClick={() => toggle(f, g)}
-                        >
-                          {remove ? (
-                            <Trash2 size={12} aria-hidden="true" />
-                          ) : (
-                            <Check size={12} aria-hidden="true" />
+            itemContent={(_, g) => {
+              const inSet = g.filter((f) => marked.has(keyOf(f)))
+              return (
+                <section className="dup-group">
+                  <div className="dup-group-head">
+                    <span>
+                      {g.length} copies · {formatSize(g[0].size)} each
+                      {g.every((f) => f.needed) && ' · all inside apps or projects'}
+                    </span>
+                    {inSet.length > 0 && (
+                      <button
+                        className="dup-set-trash"
+                        disabled={trashing}
+                        onClick={() => void trash(inSet)}
+                      >
+                        <Trash2 size={12} aria-hidden="true" />
+                        Move {inSet.length === 1 ? 'this copy' : `${inSet.length} copies`} to Trash
+                        ({formatSize(inSet.reduce((n, f) => n + f.size, 0))})
+                      </button>
+                    )}
+                  </div>
+                  <div className="dup-items">
+                    {(expanded.has(keyOf(g[0])) ? g : g.slice(0, SHOWN)).map((f) => {
+                      const remove = marked.has(keyOf(f))
+                      return (
+                        <div key={keyOf(f)} className={`dup-item${remove ? ' is-marked' : ''}`}>
+                          <div className="dup-tile">{renderTile(f, g, 150)}</div>
+                          <div className="dup-path" title={f.path}>
+                            {folderOf(f.path)}
+                          </div>
+                          {f.needed && (
+                            <div
+                              className="dup-needed"
+                              title={`${f.needed}: it may stop working if this copy is removed.`}
+                            >
+                              {f.needed}
+                            </div>
                           )}
-                          {remove ? 'Remove' : 'Keep'}
-                        </button>
-                      </div>
-                    )
-                  })}
-                  {g.length > SHOWN && !expanded.has(keyOf(g[0])) && (
-                    <button
-                      className="df-button dup-more"
-                      onClick={() => setExpanded((s) => new Set(s).add(keyOf(g[0])))}
-                    >
-                      Show all {g.length.toLocaleString()}
-                    </button>
-                  )}
-                </div>
-              </section>
-            )}
+                          <button
+                            className={`dup-choice${remove ? ' is-marked' : ''}`}
+                            aria-pressed={remove}
+                            onClick={() => toggle(f, g)}
+                          >
+                            {remove ? (
+                              <Trash2 size={12} aria-hidden="true" />
+                            ) : (
+                              <Check size={12} aria-hidden="true" />
+                            )}
+                            {remove ? 'Remove' : 'Keep'}
+                          </button>
+                        </div>
+                      )
+                    })}
+                    {g.length > SHOWN && !expanded.has(keyOf(g[0])) && (
+                      <button
+                        className="df-button dup-more"
+                        onClick={() => setExpanded((s) => new Set(s).add(keyOf(g[0])))}
+                      >
+                        Show all {g.length.toLocaleString()}
+                      </button>
+                    )}
+                  </div>
+                </section>
+              )
+            }}
           />
         </>
       )}
@@ -274,7 +312,7 @@ function markExtras(groups: ScannedFile[][]): Set<string> {
   const s = new Set<string>()
   for (const g of groups) {
     const keep = defaultKeeper(g)
-    for (const f of g) if (f !== keep) s.add(keyOf(f))
+    for (const f of g) if (f !== keep && !f.needed) s.add(keyOf(f))
   }
   return s
 }

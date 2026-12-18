@@ -120,7 +120,9 @@ import {
 } from './scanner'
 import type { LibraryQuery } from './libraryQuery'
 import type { DuResult } from './diskUsage'
+import type { ScannedFile } from './scanner'
 import { duView, findNode } from './treemap'
+import { neededWhere } from './duplicates'
 import { ScanQueue } from './scanQueue'
 import { getMapClusters, getCatalogueVersion, setPlaceLocation, restoreFileLocation, getFileLocation } from './scanner'
 import { parseLocationTarget } from './locationFix'
@@ -2015,11 +2017,27 @@ app.whenReady().then(() => {
     if (!s) return null
     return key === ALL_DRIVES_KEY || sameVolumes(await volumesFor(key), s.volumes) ? s : null
   }
+  /** Each copy marked with why it is likely needed where it is, if it is. Folders are listed fresh each time. */
+  async function withNeeded(groups: ScannedFile[][]): Promise<ScannedFile[][]> {
+    const listed = new Map<string, Promise<string[] | null>>()
+    const list = (dir: string): Promise<string[] | null> => {
+      let p = listed.get(dir)
+      if (!p) listed.set(dir, (p = fs.promises.readdir(dir).catch(() => null)))
+      return p
+    }
+    await Promise.all(
+      groups.flat().map(async (f) => {
+        const why = await neededWhere(f.path, list)
+        if (why) f.needed = why
+      })
+    )
+    return groups
+  }
   ipcMain.handle('find-duplicates', async (_event, raw: unknown) => {
     const key = scanKey(raw)
     if (!key) return { error: 'Pick a drive first.' }
     const r = await duplicates.run(key)
-    return 'groups' in r ? { groups: filesByIdGroups(r.groups) } : r
+    return 'groups' in r ? { groups: await withNeeded(filesByIdGroups(r.groups)) } : r
   })
   /** What the page shows on opening: the saved result, and whether a search is running. */
   ipcMain.handle('duplicates-state', async (_event, raw: unknown) => {
@@ -2030,7 +2048,7 @@ app.whenReady().then(() => {
       running: duplicates.has(key),
       progress: duplicates.progress.get(key),
       at: s?.at,
-      groups: s ? filesByIdGroups(s.groups) : undefined
+      groups: s ? await withNeeded(filesByIdGroups(s.groups)) : undefined
     }
   })
   ipcMain.handle('cancel-duplicates', (_event, raw: unknown) => {
@@ -2060,10 +2078,23 @@ app.whenReady().then(() => {
       return null
     }
   }
+  // A load in flight, so the start-up warm-up and a page opening meanwhile parse the file once.
+  let duLoad: { key: string; p: Promise<DuSaved | null> } | null = null
   async function savedDiskUsage(drive: string): Promise<DuSaved | null> {
     const meta = savedDiskUsageMeta(drive)
     if (!meta) return null
     if (duMem?.drive === drive && duMem.volume === meta.volume && duMem.at === meta.at) return duMem
+    const key = `${drive}|${meta.volume}|${meta.at}`
+    if (duLoad?.key !== key) {
+      const p = loadSavedDiskUsage(drive).finally(() => {
+        // Dropped once settled: duMem holds the walk, and a failed read is tried again next time.
+        if (duLoad?.p === p) duLoad = null
+      })
+      duLoad = { key, p }
+    }
+    return duLoad.p
+  }
+  async function loadSavedDiskUsage(drive: string): Promise<DuSaved | null> {
     try {
       const raw = await promisify(zlib.gunzip)(await fs.promises.readFile(duFiles(drive).data))
       const t = Date.now()
@@ -2152,10 +2183,14 @@ app.whenReady().then(() => {
     } catch {
       // No walk saved yet.
     }
-    for (const n of names) {
-      const m = /^([A-Z])\.json$/.exec(n)
-      if (m && savedDiskUsageMeta(`${m[1]}:`)) void diskUsage.run(`${m[1]}:`)
-    }
+    const drives = names
+      .map((n) => /^([A-Z])\.json$/.exec(n)?.[1])
+      .filter((l): l is string => !!l && !!savedDiskUsageMeta(`${l}:`))
+      .map((l) => `${l}:`)
+    // Open the first saved walk now (a second or so for a system drive), so the
+    // Disk usage page shows it at once instead of while the refresh below runs.
+    if (drives[0]) await savedDiskUsage(drives[0])
+    for (const d of drives) void diskUsage.run(d)
   }
   mainWindow.webContents.once('did-finish-load', () => {
     // After the start-up work (drive detection, sync) has had its turn.

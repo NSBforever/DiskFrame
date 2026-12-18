@@ -180,3 +180,44 @@
   outline: 2px solid var(--app-accent, #e11d2e);
   outline-offset: 2px;
 }
+
+.dup-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.dup-set-trash {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--app-accent, #e11d2e) 45%, transparent);
+  background: color-mix(in srgb, var(--app-accent, #e11d2e) 12%, transparent);
+  color: var(--app-fg, #f2f2f0);
+  font: inherit;
+  font-size: 11px;
+  letter-spacing: 0.2px;
+  text-transform: none;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.dup-set-trash:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--app-accent, #e11d2e) 24%, transparent);
+}
+.dup-set-trash:focus-visible {
+  outline: 2px solid var(--app-accent, #e11d2e);
+  outline-offset: 2px;
+}
+.dup-set-trash:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.dup-needed {
+  font-size: 11px;
+  color: #e8b25a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

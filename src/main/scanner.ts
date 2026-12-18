@@ -697,6 +697,8 @@ export interface ScannedFile {
   /** captureTime.ts DateSource */
   date_source?: string | null
   date_offset_min?: number | null
+  /** Duplicates: why this copy is likely needed where it is (duplicates.ts neededWhere). */
+  needed?: string
 }
 
 
