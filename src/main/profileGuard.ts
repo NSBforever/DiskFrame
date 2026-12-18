@@ -1,5 +1,5 @@
 import { realpathSync } from 'fs'
-import { resolve, sep } from 'path'
+import { basename, dirname, join, resolve, sep } from 'path'
 
 /** Profile folder names under %APPDATA%. */
 export const PROFILES = {
@@ -11,14 +11,26 @@ export const PROFILES = {
   test: 'diskframe-inttest'
 } as const
 
+// The nearest folder that exists is resolved (long name, links followed) and
+// the rest kept as given: a not-yet-created folder spelled in 8.3 form
+// (C:\Users\RUNNER~1\...\diskframe\sub) still compares in long form.
 const canonical = (p: string): string => {
-  let r = resolve(p)
-  try {
-    r = realpathSync.native(r)
-  } catch {
-    // Not created yet: compare as given.
+  let head = resolve(p)
+  const rest: string[] = []
+  for (;;) {
+    try {
+      head = realpathSync.native(head)
+      break
+    } catch {
+      const parent = dirname(head)
+      if (parent === head) break // nothing on the path exists: compare as given
+      rest.unshift(basename(head))
+      head = parent
+    }
   }
-  return r.replace(/[\\/]+$/, '').toLowerCase()
+  return join(head, ...rest)
+    .replace(/[\\/]+$/, '')
+    .toLowerCase()
 }
 
 /**
