@@ -72,6 +72,44 @@ ffmpeg all run as they do in the direct build.
 
 No other restricted capability is declared.
 
+## Store listing draft
+
+Taken from the README; nothing here is a legal or privacy statement.
+
+- **Name:** DiskFrame. **Category:** Photo & video. **Price:** free.
+- **Short description:** Browse photos and videos on any drive like a phone
+  gallery: no import, HEIC and HEVC built in.
+- **Description:** Plug in a drive, open it, and scroll through it like a phone
+  gallery. DiskFrame opens external HDDs and SSDs, SD cards, phone dumps and
+  internal folders without importing anything. iPhone HEIC photos and 4K HEVC
+  video are decoded inside the app; ProRes, MKV, AVI and WMV play in a bundled
+  player. Timeline by day, month, year or place; a map and 3D globe for photos
+  with GPS; Events named after the town they happened in; fuzzy search;
+  favourites and collections per drive; duplicate finder and disk usage map.
+  DiskFrame watches the open drive, so changes made outside the app appear
+  without a rescan.
+- **Screenshots:** 1920x1080 or larger, from generated sample libraries only
+  (C:\dfperf\libs\showcase, libplaces), never a real library.
+- **Logo and tiles:** `build/appx/*.png` (in the package); the Store logo
+  upload is the 300x300 StoreLogo.
+
+### What the privacy policy has to cover (facts from the code, for the owner to word)
+
+| Contact | When | What is sent |
+|---|---|---|
+| `api.github.com` (DiskFrame-releases) | What's New / Update History | Nothing about the user. A Store copy never checks for updates there |
+| `eu.i.posthog.com` | Only after the user says yes, and only in builds made with `DF_POSTHOG_KEY` | Feature names, app and OS version, crash summaries (separate yes), a random install id (`src/main/analytics.ts`) |
+| `accounts.google.com`, `oauth2.googleapis.com`, `www.googleapis.com/calendar` | Only if the user connects Google Calendar | OAuth sign-in; read-only calendar events |
+| `tile.openstreetmap.org` | Opening the flat map | Map tile requests (the user's IP address and the visible area) |
+
+Photos, videos, file names and paths never leave the PC. **Owner to
+confirm:** the policy's wording and URL; whether the Store build gets
+`DF_POSTHOG_KEY`; the age rating answers; whether the Settings "Buy me a
+coffee" link fits the Store's payment policy.
+
+Also stale, for the owner: the README still says the update check is "the
+only network request DiskFrame makes", which is true for 1.0-1.5 only.
+
 ## Submission checklist
 
 1. Partner Center account: individual registration is free (ID and selfie
