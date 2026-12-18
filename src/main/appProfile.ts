@@ -1,5 +1,6 @@
-import { app } from 'electron'
+import { app, dialog } from 'electron'
 import { join } from 'path'
+import { PROFILES, isRealProfile } from './profileGuard'
 
 /**
  * Imported first by index.ts: the catalogue is opened as scanner.ts loads, so
@@ -15,14 +16,30 @@ import { join } from 'path'
  * changes. A folder that never existed outside the package is wholly private:
  * nothing is shared, and Windows removes it with the app. Media on the drives
  * is never part of a profile.
+ *
+ * A test build (scripts/build-test.cjs) uses %APPDATA%\diskframe-inttest and
+ * refuses to start on the profile of an installed DiskFrame, however it was
+ * started (installer, shortcut, --user-data-dir, a junction).
  */
 export const profileFolderName = (store: boolean): string =>
-  store ? 'diskframe-store' : 'diskframe'
+  store ? PROFILES.store : PROFILES.direct
 
 /** The profile this kind of copy uses unless --user-data-dir says otherwise. */
 export const defaultUserData = (): string =>
-  join(app.getPath('appData'), profileFolderName(!!process.windowsStore))
+  join(
+    app.getPath('appData'),
+    __DF_TEST_BUILD__ ? PROFILES.test : profileFolderName(!!process.windowsStore)
+  )
 
-if (process.windowsStore && !app.commandLine.hasSwitch('user-data-dir')) {
+if ((process.windowsStore || __DF_TEST_BUILD__) && !app.commandLine.hasSwitch('user-data-dir')) {
   app.setPath('userData', defaultUserData())
+}
+
+if (__DF_TEST_BUILD__ && isRealProfile(app.getPath('userData'), app.getPath('appData'))) {
+  dialog.showErrorBox(
+    'DiskFrame test build',
+    `This is a test build. It will not open ${app.getPath('userData')}, the library of an installed DiskFrame.\n\nStart it with --user-data-dir set to a test folder.`
+  )
+  // Synchronous: nothing after this import (the catalogue) is ever opened.
+  process.exit(1)
 }

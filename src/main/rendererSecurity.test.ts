@@ -223,16 +223,45 @@ test('a Store copy has its own profile and never runs electron-updater', () => {
     'appProfile must load before scanner.ts opens the catalogue'
   )
   const profile = read('src/main/appProfile.ts')
-  assert.ok(profile.includes("store ? 'diskframe-store' : 'diskframe'"))
+  assert.ok(profile.includes('store ? PROFILES.store : PROFILES.direct'))
   assert.ok(
-    /if \(process\.windowsStore && !app\.commandLine\.hasSwitch\('user-data-dir'\)\)/.test(profile)
+    /if \(\(process\.windowsStore \|\| __DF_TEST_BUILD__\) && !app\.commandLine\.hasSwitch\('user-data-dir'\)\)/.test(
+      profile
+    )
   )
   assert.ok(
-    /const supported = !store &&/.test(read('src/main/updater.ts')),
+    /const supported =\s+!store &&/.test(read('src/main/updater.ts')),
     'a Store copy must not read the GitHub feed'
   )
   assert.ok(
     !read('electron-builder.store.yml').includes('customManifestPath'),
     'no custom manifest (no unvirtualizedResources)'
   )
+})
+
+// A test installer once installed over the owner's DiskFrame and opened their
+// library: install folder and profile follow names a --config.productName
+// override does not change (scripts/build-test.cjs).
+test('a test build cannot reach an installed DiskFrame', () => {
+  const profile = read('src/main/appProfile.ts')
+  const guard = profile.indexOf('if (__DF_TEST_BUILD__ && isRealProfile(')
+  assert.ok(guard > 0 && profile.indexOf('process.exit(1)', guard) > guard, 'refuses the real profile')
+  assert.ok(
+    /__DF_TEST_BUILD__ \? !!feed :/.test(read('src/main/updater.ts')),
+    'reads only a test feed'
+  )
+  assert.ok(
+    read('electron.vite.config.ts').includes("__DF_TEST_BUILD__: JSON.stringify(process.env.DF_TEST_BUILD === '1')")
+  )
+  assert.ok(!read('.github/workflows/release.yml').includes('DF_TEST_BUILD'), 'releases are never test builds')
+  const script = read('scripts/build-test.cjs')
+  for (const flag of [
+    '--config.win.executableName=${ID}',
+    '--config.extraMetadata.name=${ID}',
+    '--config.extraMetadata.productName=${ID}',
+    '--config.appId=com.diskframe.inttest',
+    '--config.nsis.runAfterFinish=false'
+  ]) {
+    assert.ok(script.includes(flag), flag)
+  }
 })

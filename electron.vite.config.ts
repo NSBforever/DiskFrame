@@ -13,7 +13,10 @@ function buildCommit(): string {
     // A build from uncommitted source must not carry a clean commit's name:
     // it is not that commit, and About would say it was. Generated files the
     // build itself rewrites (tsbuildinfo) do not count.
-    const dirty = execSync('git status --porcelain --untracked-files=no -- src electron.vite.config.ts package.json', { cwd: __dirname })
+    const dirty = execSync(
+      'git status --porcelain --untracked-files=no -- src electron.vite.config.ts package.json',
+      { cwd: __dirname }
+    )
       .toString()
       .trim()
     return dirty ? `${sha}-dirty` : sha
@@ -33,6 +36,9 @@ export default defineConfig(({ command }) => ({
       // PostHog EU project key (public, write-only by design) from the build environment;
       // unset = analytics stays inert. Opt-in only; see src/main/analytics.ts.
       __DF_POSTHOG_KEY__: JSON.stringify(process.env.DF_POSTHOG_KEY ?? ''),
+      // Set only by scripts/build-test.cjs: the build keeps to its own profile
+      // (appProfile.ts) and never reads the production update feed (updater.ts).
+      __DF_TEST_BUILD__: JSON.stringify(process.env.DF_TEST_BUILD === '1'),
       // Google OAuth "Desktop app" client, from the build environment (a CI
       // secret for releases). Google treats a desktop client as public, but it
       // still stays out of git. Unset = Calendar shows as not set up.
