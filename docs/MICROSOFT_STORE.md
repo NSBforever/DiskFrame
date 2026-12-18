@@ -1,7 +1,7 @@
 # DiskFrame on the Microsoft Store
 
-DiskFrame ships through two separate pipelines. They share the app code and
-the library data folder; they never share an update system.
+DiskFrame ships through two separate pipelines. They share the app code; they
+never share an update system or a library (catalogue) folder.
 
 | | Pipeline A: Microsoft Store | Pipeline B: direct download (website, GitHub release) |
 |---|---|---|
@@ -29,40 +29,37 @@ is; a package signed with any other certificate fails the publisher check.
 `mpv.exe` (and any other binary `verify-pack.cjs` lists) must be in
 `resources/bin/win` first, as for the direct build.
 
-## Where the library lives, and why the package opts out of AppData virtualization
+## Where the library lives
 
-DiskFrame keeps everything in `%APPDATA%\diskframe`: the catalogue
+The direct download keeps its profile in `%APPDATA%\diskframe`: the catalogue
 (`diskframe.db` + `-wal`/`-shm`), thumbnails, saved scans, settings and the
-Google Calendar token (encrypted with Windows DPAPI).
+Google Calendar token (encrypted with Windows DPAPI). The Store copy keeps its
+own in `%APPDATA%\diskframe-store` (`src/main/appProfile.ts`), and the package
+uses ordinary MSIX AppData virtualization.
 
-An MSIX app's new files under AppData are normally redirected to a private
-per-package folder, and Windows deletes that folder on uninstall. For DiskFrame
-that would:
-
-- split the library: existing files read from the real folder, new ones
-  (the database's WAL file, new thumbnails) written to the private one;
-- delete the library on uninstall, with no warning.
-
-So `build/AppxManifest.store.xml` declares the restricted capability
-`unvirtualizedResources` and writes only `%APPDATA%\diskframe` for real
-(`virtualization:ExcludedDirectory`, Windows 11), with the whole-AppData switch
-(`desktop6:FileSystemWriteVirtualization`) for Windows 10. Microsoft:
-[flexible virtualization](https://learn.microsoft.com/en-us/windows/msix/desktop/flexible-virtualization),
-[how packaged desktop apps run](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-behind-the-scenes).
+Why not share one folder: on Windows 10 1903+ an MSIX app changes existing
+AppData files in place but writes NEW files to a private per-package folder
+([how packaged desktop apps run](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-behind-the-scenes)).
+One SQLite catalogue would be split: the database changed for real, its new
+`-wal` file private, so the other copy would read a database without its last
+changes. The restricted capability that turns this off,
+`unvirtualizedResources`, is reserved by Microsoft for certain games and "not
+intended to be used for other scenarios"
+([capability declarations](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/app-capability-declarations)),
+so certification would likely refuse it.
 
 Consequences, all intended:
 
-- **Moving from the direct download to the Store:** the Store copy opens the
-  same library: favourites, settings, thumbnails and scans as they are, with
-  nothing rebuilt or copied.
-- **Both installed:** the copies share the folder, and Electron's
-  single-instance lock (taken in that folder) stops them running at the same
-  time, so two processes never write one database.
-- **Uninstalling either copy:** the library stays. The NSIS uninstaller never
-  deleted AppData, and the Store copy's folder is no longer the virtualized one.
-  Media on the drives is never touched by either.
+- **Moving from the direct download to the Store:** the Store copy starts with
+  an empty library and the user adds their drives again (a scan; nothing on
+  the drives is changed). The direct download's library stays as it was.
+- **Both installed:** two separate libraries. Each copy takes the single-
+  instance lock in its own folder, so both can run; neither writes the other's
+  catalogue.
+- **Uninstalling the Store copy:** Windows removes its private profile with
+  the package. Media on the drives is never part of a profile and is never
+  touched. The NSIS uninstaller never deletes `%APPDATA%\diskframe`.
 
-Everything else (writes elsewhere under AppData, HKCU) stays virtualized.
 Media on C:, D:, E: and external drives is ordinary file access for a
 full-trust packaged app (`runFullTrust`). Drive eject, copy and move, mpv and
 ffmpeg all run as they do in the direct build.
@@ -72,18 +69,8 @@ ffmpeg all run as they do in the direct build.
 - **runFullTrust:** DiskFrame is a Win32 desktop app (Electron) that reads
   photo and video libraries on internal and external drives the user chooses,
   plays them with bundled mpv and ffmpeg, and can safely eject external drives.
-- **unvirtualizedResources:** DiskFrame keeps the user's photo library index
-  (database, thumbnails, settings) in `%APPDATA%\diskframe`. Many users already
-  have that library from DiskFrame's direct-download version. Unvirtualizing
-  only this folder lets the Store version open their existing library without
-  copying or rebuilding it. It also keeps the library from being deleted when
-  the app is uninstalled or reinstalled. No other folder or registry key is
-  unvirtualized on Windows 11.
 
-Certification may still question this capability. If it is refused, the
-fallback is to keep virtualization and add an explicit
-"import your existing library" step plus an uninstall warning. That is not
-built.
+No other restricted capability is declared.
 
 ## Submission checklist
 
@@ -107,8 +94,8 @@ built.
 
 - Installing, upgrading and uninstalling the package on a PC. Sideloading an
   unsigned package needs Developer Mode, or a test certificate trusted on that
-  PC. The test copy must run with its own `--user-data-dir`, because by design
-  it opens the real library.
+  PC. A sideloaded test copy is fine on a PC with a real library: it only ever
+  opens `%APPDATA%\diskframe-store`.
 - The Windows App Certification Kit (part of the Windows SDK, not installed
   here).
 - Smart App Control, Microsoft's signing and Store-managed updates. These only

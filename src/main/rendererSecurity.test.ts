@@ -210,3 +210,29 @@ test('playback and open-with only reach library files', () => {
     'open-file'
   )
 })
+
+// A Store (MSIX) copy sharing %APPDATA%\diskframe with the direct download
+// would split one SQLite catalogue between the real folder and the package's
+// private one (appProfile.ts), and two update systems would fight over it.
+test('a Store copy has its own profile and never runs electron-updater', () => {
+  const index = read('src/main/index.ts')
+  const firstImport = index.split('\n').find((l) => l.startsWith('import '))
+  assert.match(
+    firstImport ?? '',
+    /from '\.\/appProfile'/,
+    'appProfile must load before scanner.ts opens the catalogue'
+  )
+  const profile = read('src/main/appProfile.ts')
+  assert.ok(profile.includes("store ? 'diskframe-store' : 'diskframe'"))
+  assert.ok(
+    /if \(process\.windowsStore && !app\.commandLine\.hasSwitch\('user-data-dir'\)\)/.test(profile)
+  )
+  assert.ok(
+    /const supported = !store &&/.test(read('src/main/updater.ts')),
+    'a Store copy must not read the GitHub feed'
+  )
+  assert.ok(
+    !read('electron-builder.store.yml').includes('customManifestPath'),
+    'no custom manifest (no unvirtualizedResources)'
+  )
+})

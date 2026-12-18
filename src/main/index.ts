@@ -1,3 +1,5 @@
+// First: settles the profile folder before scanner.ts opens the catalogue in it.
+import { defaultUserData } from './appProfile'
 import { app, shell, BrowserWindow, ipcMain, protocol, crashReporter, Menu, dialog, powerMonitor, nativeImage, net } from 'electron'
 import { join, basename, extname } from 'path'
 import { Worker } from 'worker_threads'
@@ -1195,7 +1197,7 @@ app.whenReady().then(() => {
     allowed: [...safeMode.allow],
     sampleFolder: safeMode.sampleFolder,
     userDataPath: app.getPath('userData'),
-    isDefaultUserData: app.getPath('userData').toLowerCase() === join(app.getPath('appData'), 'diskframe').toLowerCase(),
+    isDefaultUserData: app.getPath('userData').toLowerCase() === defaultUserData().toLowerCase(),
     // The actual installed version, not a value baked into the renderer bundle -
     // this reads the packaged app's own version in a built install too.
     appVersion: app.getVersion(),
