@@ -128,6 +128,27 @@ only network request DiskFrame makes", which is true for 1.0-1.5 only.
 6. Each update: bump `version` in package.json (the Store needs a higher
    package version, last part `.0`), build, upload a new submission.
 
+## Checked locally (1.8.0, placeholder identity)
+
+`npm run build:store` with `MSSTORE_IDENTITY_NAME=DiskFrame.LocalCheck`
+(not for upload) gives `dist-store/diskframe 1.8.0.appx`, 346 MB, unsigned:
+
+- Manifest: identity and publisher from the variables, version `1.8.0.0`,
+  x64, Windows 10 1903 to 10.0.26100, only `runFullTrust`, entry point
+  `app\diskframe.exe` (Windows.FullTrustApplication), all tile and logo
+  assets present.
+- `makeappx unpack` (Windows Kits 10.0.26100) accepts the package and its
+  block map.
+- Inside: app.asar, ffmpeg/ffprobe 9.1, mpv, cities.tsv, licences and
+  notices. The packaged main process uses `%APPDATA%\diskframe-store`,
+  checks `process.windowsStore` before any update, and has the test-build
+  guard compiled out.
+- A package built on a PC without the CI secrets has no Google Calendar
+  client and no analytics key: Calendar shows as not set up, analytics
+  never sends. A Store upload has to be built with `DF_GOOGLE_CLIENT_ID`,
+  `DF_GOOGLE_CLIENT_SECRET` (and `DF_POSTHOG_KEY` if analytics is wanted),
+  locally or in a CI job that does not exist yet.
+
 ## Not verified yet
 
 - Installing, upgrading and uninstalling the package on a PC. Sideloading an
