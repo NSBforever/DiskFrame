@@ -64,12 +64,23 @@ function describe(err: unknown): string {
 export function initUpdates(opts: UpdaterOptions): void {
   const { getWindow, log } = opts
   const feed = process.env.DF_UPDATE_FEED
-  const supported = !opts.safeMode && (app.isPackaged || !!feed)
+  // A Microsoft Store copy (MSIX) is updated by the Store alone: it never reads
+  // the GitHub feed, so one copy never hears from two update systems.
+  const store = !!process.windowsStore
+  // A test build reads only a test feed given in DF_UPDATE_FEED: a production
+  // installer would install into the real DiskFrame's folder.
+  const supported =
+    !store && !opts.safeMode && (__DF_TEST_BUILD__ ? !!feed : app.isPackaged || !!feed)
   const portable = !!process.env.PORTABLE_EXECUTABLE_DIR
 
   let state: UpdateState = supported
     ? { phase: 'idle', currentVersion: app.getVersion(), canInstall: !portable }
-    : { phase: 'unsupported', currentVersion: app.getVersion(), canInstall: false, reason: opts.safeMode ? 'safe-mode' : 'development' }
+    : {
+        phase: 'unsupported',
+        currentVersion: app.getVersion(),
+        canInstall: false,
+        reason: store ? 'store' : opts.safeMode ? 'safe-mode' : 'development'
+      }
   const set = (next: Partial<UpdateState>): void => {
     state = { ...state, ...next }
     const win = getWindow()

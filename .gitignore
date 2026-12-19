@@ -5,6 +5,10 @@ out
 .eslintcache
 *.log*
 resources/bin/win/mpv.exe
+resources/bin/win/ffmpeg.exe
+resources/bin/win/ffprobe.exe
+# Local test builds (electron-builder -c.directories.output=dist-test-*)
+/dist-test*/
 graphify-out/
 Claude outputs/
 # Local debug output: holds personal paths and file names (repo is public)
@@ -13,3 +17,4 @@ Claude outputs/
 /out_log.txt
 /eslint*.json
 /test_thumb*.jpg
+dist-store

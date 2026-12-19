@@ -10,7 +10,7 @@ import { mergeOverlapping, type PlaceLike } from './mapMerge.ts'
 const toPoint = (lat: number, lng: number): { x: number; y: number } => ({ x: lng * 100, y: -lat * 100 })
 const pin = { w: 56, h: 64 }
 const place = (lat: number, lng: number, count: number, thumb = ''): PlaceLike & { thumb: string } => ({
-  lat, lng, count, minLat: lat, maxLat: lat, minLng: lng, maxLng: lng, thumb
+  lat, lng, count, ids: [Math.round(lat * 1000) * 1000 + Math.round(lng * 1000)], minLat: lat, maxLat: lat, minLng: lng, maxLng: lng, thumb
 })
 
 test('two places whose pins overlap become one, with both counts', () => {
@@ -46,4 +46,19 @@ test('nothing is lost or invented', () => {
   const out = mergeOverlapping(input, toPoint, pin)
   assert.equal(out.reduce((n, p) => n + p.count, 0), input.reduce((n, p) => n + p.count, 0))
   assert.equal(input[0].count, 1, 'input is not mutated')
+})
+
+test('a merge across the antimeridian stays in the Pacific, not at 0°', () => {
+  // On a globe, 179.7° and -179.9° sit side by side.
+  const globePoint = (lat: number, lng: number): { x: number; y: number } => ({ x: ((lng + 360) % 360) * 100, y: -lat * 100 })
+  const out = mergeOverlapping([place(-17.7, 179.7, 30), place(-17.7, -179.9, 10)], globePoint, pin)
+  assert.equal(out.length, 1)
+  assert.ok(Math.abs(Math.abs(out[0].lng) - 179.8) < 0.5, `merged at ${out[0].lng}`)
+  assert.deepEqual(out[0].ids.length, 2, 'and it opens both places')
+})
+
+test('a place the projection cannot see (behind the globe) never merges', () => {
+  const hidden = (lat: number, lng: number): { x: number; y: number } => (lng < 0 ? { x: NaN, y: NaN } : toPoint(lat, lng))
+  const out = mergeOverlapping([place(0.1, 0.1, 5), place(0.1, -0.1, 5)], hidden, pin)
+  assert.equal(out.length, 2)
 })

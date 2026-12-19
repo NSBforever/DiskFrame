@@ -324,6 +324,18 @@
   filter: invert(1) hue-rotate(185deg) brightness(0.92) contrast(0.88) saturate(0.7);
 }
 
+.map-canvas .leaflet-control-attribution {
+  background: rgba(10, 10, 12, 0.6);
+  color: rgba(255, 255, 255, 0.55);
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 6px 0 0 0;
+}
+
+.map-canvas .leaflet-control-attribution a {
+  color: rgba(255, 255, 255, 0.75);
+}
+
 .map-canvas .leaflet-bar {
   border: 1px solid var(--app-hairline, rgba(255, 255, 255, 0.14));
   border-radius: 10px;
@@ -347,4 +359,234 @@
 .map-canvas .leaflet-bar a:focus-visible {
   outline: 2px solid var(--app-accent, #e11d2e);
   outline-offset: -2px;
+}
+
+/* ── views: flat map and globe ───────────────────────────────────────── */
+
+/* The flat map keeps its size under the globe (Leaflet must not measure 0),
+   but neither it nor its controls show or take clicks. */
+.map-page.is-globe .map-canvas {
+  visibility: hidden;
+}
+
+.map-globe {
+  position: absolute;
+  inset: 0;
+  z-index: 400;
+  background: radial-gradient(ellipse at 50% 45%, #15151b 0%, #09090b 70%);
+}
+
+.map-globe-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  color: var(--app-fg-dim, #8a8a8f);
+}
+
+.globe-host {
+  position: absolute;
+  inset: 0;
+}
+
+.globe-pin {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: opacity 0.2s ease;
+}
+
+.globe-pin-body {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--app-surface-2, #161619);
+  border: 2px solid rgba(255, 255, 255, 0.9);
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.55);
+}
+
+.globe-pin-body img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.globe-pin-body.is-empty {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.globe-pin .map-pin-count {
+  top: -6px;
+  right: -12px;
+}
+
+/* The open place: the red accent, on both views. */
+.globe-pin.is-selected .globe-pin-body,
+.map-pin.is-selected .map-pin-body {
+  border-color: var(--app-accent, #e11d2e);
+  box-shadow:
+    0 0 0 3px rgba(225, 29, 46, 0.35),
+    0 4px 16px rgba(0, 0, 0, 0.5);
+}
+
+.map-pin.is-selected .map-pin-tail {
+  background: var(--app-accent, #e11d2e);
+}
+
+.map-modes {
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 700;
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+}
+
+.map-mode {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--app-fg-dim, #8a8a8f);
+  border-radius: 9px;
+  padding: 6px 12px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  cursor: pointer;
+}
+
+.map-mode:hover:not(:disabled) {
+  color: var(--app-fg, #f2f2f0);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.map-mode.is-active {
+  color: var(--app-fg, #f2f2f0);
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.map-mode:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.map-mode:focus-visible {
+  outline: 2px solid var(--app-accent, #e11d2e);
+  outline-offset: 1px;
+}
+
+/* ── a place's events ────────────────────────────────────────────────── */
+
+.map-place-events {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--app-hairline, rgba(255, 255, 255, 0.14));
+}
+
+.map-event-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 100%;
+  border: 1px solid var(--app-hairline, rgba(255, 255, 255, 0.14));
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--app-fg, #f2f2f0);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.map-event-chip:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.map-event-chip.is-suggested {
+  border-style: dashed;
+  color: var(--app-fg-dim, #8a8a8f);
+}
+
+.map-event-chip:focus-visible {
+  outline: 2px solid var(--app-accent, #e11d2e);
+  outline-offset: 2px;
+}
+
+.map-event-name {
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-event-when {
+  color: var(--app-fg-dim, #8a8a8f);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .globe-pin {
+    transition: none;
+  }
+}
+
+.map-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.map-btn-quiet {
+  background: transparent;
+  border-color: transparent;
+  color: var(--app-fg-dim, #8a8a8f);
+}
+
+/* "Wrong location?" in a place panel. */
+.map-place-fix {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--app-hairline, rgba(255, 255, 255, 0.14));
+}
+
+.map-place-fix-note {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--app-fg-dim, #8a8a8f);
+}
+
+.map-place-fix-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Choosing where a place's files belong: the next click on the map. */
+.map-move-hint {
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 700;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 6px 6px 14px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.map-picking .leaflet-container,
+.map-picking .leaflet-grab {
+  cursor: crosshair;
 }

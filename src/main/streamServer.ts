@@ -2,42 +2,10 @@ import * as http from 'http'
 import * as fs from 'fs'
 import { extname } from 'path'
 import { spawn, ChildProcess } from 'child_process'
-import ffmpegStaticPath from 'ffmpeg-static'
+import { ffmpegExe, ffprobeExe } from './mediaTools'
 import { parseAudioTags, type AudioTags } from './audioTags'
+import { FF_LOCAL_INPUT } from './validation'
 
-function resolveFfmpeg(): string {
-  try {
-    const p = ffmpegStaticPath
-    if (p) {
-      const candidates = [
-        p.replace('app.asar', 'app.asar.unpacked'),
-        p,
-        p + '.exe'
-      ]
-      for (const c of candidates) if (fs.existsSync(c)) return c
-    }
-  } catch {}
-  return 'ffmpeg'
-}
-const ffmpegExe = resolveFfmpeg()
-
-function resolveFfprobe(): string {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const ffprobeStatic = require('ffprobe-static')
-    const p = ffprobeStatic?.path as string
-    if (p) {
-      const candidates = [
-        p.replace('app.asar', 'app.asar.unpacked'),
-        p,
-        p + '.exe'
-      ]
-      for (const c of candidates) if (fs.existsSync(c)) return c
-    }
-  } catch {}
-  return 'ffprobe'
-}
-const ffprobeExe = resolveFfprobe()
 
 export interface MediaProbeResult {
   duration: number
@@ -83,7 +51,7 @@ export function readAudioTags(filePath: string): Promise<AudioTags | null> {
   return new Promise((resolve) => {
     const p = spawn(
       ffprobeExe,
-      ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filePath],
+      ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', ...FF_LOCAL_INPUT, filePath],
       {
         windowsHide: true
       }
@@ -119,6 +87,7 @@ export async function probeMedia(filePath: string): Promise<MediaProbeResult> {
       'json',
       '-show_format',
       '-show_streams',
+      ...FF_LOCAL_INPUT,
       filePath
     ])
 
@@ -185,7 +154,7 @@ export async function probeMedia(filePath: string): Promise<MediaProbeResult> {
 }
 
 function fallbackFfmpegProbe(filePath: string, resolve: (res: MediaProbeResult) => void): void {
-  const proc = spawn(ffmpegExe, ['-i', filePath])
+  const proc = spawn(ffmpegExe, [...FF_LOCAL_INPUT, '-i', filePath])
   let stderr = ''
   proc.stderr.on('data', (chunk) => {
     stderr += chunk.toString()
@@ -296,7 +265,7 @@ export function initStreamServer(): Promise<number> {
               args.push('-ss', startSecs.toString())
             }
 
-            args.push('-i', filePath)
+            args.push(...FF_LOCAL_INPUT, '-i', filePath)
 
             if (probe.isRemux) {
               // Video stream: copy (no re-encode needed)

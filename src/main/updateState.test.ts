@@ -68,6 +68,7 @@ test('the settings line says what happened, with both versions when they differ'
   assert.match(statusLine({ ...base, phase: 'available', version: '1.2.0' }, now), /1\.2\.0 is available\. You have 1\.1\.0\./)
   assert.match(statusLine({ ...base, phase: 'downloading', version: '1.2.0', percent: 41.6 }, now), /42%/)
   assert.match(statusLine({ ...base, phase: 'error', error: 'offline' }, now), /Could not check for updates: offline/)
+  assert.match(statusLine({ ...base, phase: 'unsupported', reason: 'store' }, now), /1\.1\.0\. Microsoft Store keeps this copy up to date\./)
   assert.match(statusLine({ ...base, phase: 'error', version: '1.2.0', error: 'checksum' }, now), /Could not download the update: checksum/)
   assert.match(statusLine({ ...base, phase: 'ready', version: '1.2.0' }, now), /installs when you close/)
 })
@@ -117,6 +118,7 @@ test('the Updates card chip names the phase, and only a real problem is shown as
   assert.equal(chip({ phase: 'idle' }), 'Not checked / neutral')
   assert.equal(chip({ phase: 'unsupported', reason: 'development' }), 'Development build / neutral')
   assert.equal(chip({ phase: 'unsupported', reason: 'safe-mode' }), 'Off / neutral')
+  assert.equal(chip({ phase: 'unsupported', reason: 'store' }), 'Microsoft Store / neutral')
 })
 
 test('release notes become plain text: no markup or script, bullets kept, length capped', () => {

@@ -3,8 +3,9 @@
  * collections (collections.ts) and local discovery (discovery.ts).
  *
  * Everything stays on this machine. Nothing here makes a network request:
- * no reverse geocoding, no upload of coordinates, paths or pictures. Place
- * names are whatever the user types.
+ * no online geocoding, no upload of coordinates, paths or pictures. Place
+ * names come from a cities file bundled with the app (placeNames.ts), and a
+ * name the user types always wins.
  *
  * Every renderer input is validated here: ids are integers, kinds and states
  * come from fixed lists, names are trimmed and capped, and file references
@@ -26,6 +27,8 @@ import {
   type FileRef
 } from './collections'
 import type { DiscoveryPrefs, DiscoveryScope } from './discovery'
+import { validPosition } from './geo'
+import { collectionsInCellsSql } from './libraryQuery'
 
 export interface EventsDeps {
   ipcMain: IpcMain
@@ -42,6 +45,8 @@ export interface EventsDeps {
   getPrefs: () => DiscoveryPrefs
   setPrefs: (p: Partial<DiscoveryPrefs>) => DiscoveryPrefs
   isSafeLocalPath: (p: unknown) => p is string
+  /** The town a set of positions is in, offline; null when none is close enough or no cities file is bundled. */
+  placeLabel: (spots: [number, number][]) => { title: string; detail: string | null } | null
   log: (m: string) => void
 }
 
@@ -76,6 +81,15 @@ export function initEvents(d: EventsDeps): void {
     }
   }
 
+  /** Each card's town, offline. A failure names nothing rather than failing the list. */
+  const named = (cards: CollectionCard[]): void => {
+    for (const c of cards) {
+      const l = guard('place name', () => d.placeLabel(c.spots), null)
+      c.placeName = l?.title ?? null
+      c.placeDetail = l?.detail ?? null
+    }
+  }
+
   d.ipcMain.handle('events-list', async (_e, drive: unknown) => {
     const volumeIds = await d.volumesFor(drive)
     const prefs = d.getPrefs()
@@ -83,6 +97,7 @@ export function initEvents(d: EventsDeps): void {
     // Suggestions from the other discovery mode are left out (in SQL, see
     // listCollections); anything the user kept always shows.
     const cards = await d.listCards(volumeIds, cross)
+    named(cards)
     return { cards, volumeIds, prefs }
   })
 
@@ -171,6 +186,34 @@ export function initEvents(d: EventsDeps): void {
   d.ipcMain.handle('collection-cover', async (_e, raw: unknown) => {
     const [r] = refs([raw])
     return r ? d.cover(r).catch(() => null) : null
+  })
+
+  // At most 64 real positions; anything else is ignored.
+  const spots = (v: unknown): [number, number][] =>
+    Array.isArray(v)
+      ? v
+          .slice(0, 64)
+          .map((p) => (Array.isArray(p) ? validPosition(p[0], p[1]) : null))
+          .filter((p): p is { lat: number; lng: number } => !!p)
+          .map((p) => [p.lat, p.lng])
+      : []
+  d.ipcMain.handle('place-label', (_e, raw: unknown) => guard('place label', () => d.placeLabel(spots(raw)), null))
+
+  // The events a map pin's files belong to: Map -> Events on the same location data.
+  d.ipcMain.handle('events-in-cells', async (_e, raw: unknown) => {
+    const o = (raw ?? {}) as { drive?: unknown; cells?: { size?: unknown; ids?: unknown } }
+    const size = Number(o.cells?.size)
+    const ids = Array.isArray(o.cells?.ids) ? o.cells.ids.slice(0, 5000).filter((v) => Number.isSafeInteger(v) && (v as number) >= 0) : []
+    if (!Number.isFinite(size) || size <= 0 || size > 360 || !ids.length) return []
+    const volumeIds = await d.volumesFor(o.drive)
+    if (!volumeIds.length) return []
+    const q = collectionsInCellsSql(volumeIds, size, ids as number[])
+    const wanted = new Set(guard('events in cells', () => (d.db.prepare(q.sql).all(...q.params) as { id: number }[]).map((r) => r.id), []))
+    if (!wanted.size) return []
+    const prefs = d.getPrefs()
+    const cards = (await d.listCards(volumeIds, prefs.crossDrive && volumeIds.length > 1)).filter((c) => wanted.has(c.id))
+    named(cards)
+    return cards
   })
 
   d.ipcMain.handle('discovery-prefs', () => d.getPrefs())

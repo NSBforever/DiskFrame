@@ -9,6 +9,7 @@ import {
   cachedHash,
   findDuplicates,
   groupsOf,
+  neededWhere,
   reclaimable,
   sizeGroups,
   withoutHardLinks,
@@ -152,4 +153,34 @@ test('reclaimable counts every copy but one', () => {
     ]),
     205
   )
+})
+
+test('neededWhere: installed apps and code projects keep their copies', async () => {
+  const tree: Record<string, string[]> = {
+    'C:\\Users\\me': ['package.json', 'Pictures', 'code'],
+    'C:\\Users\\me\\code\\app': ['package.json', 'src'],
+    'C:\\Users\\me\\code\\tool': ['Tool.sln'],
+    'D:\\work\\site': ['.git']
+  }
+  const list = async (d: string): Promise<string[] | null> => tree[d] ?? []
+  assert.equal(
+    await neededWhere('C:\\Program Files\\App\\a.png', list),
+    'Part of Windows or an installed app'
+  )
+  assert.equal(
+    await neededWhere('C:\\Users\\me\\AppData\\Local\\x\\a.png', list),
+    'Part of Windows or an installed app'
+  )
+  assert.equal(
+    await neededWhere('C:\\Users\\me\\code\\app\\src\\assets\\a.png', list),
+    'Part of the app project'
+  )
+  assert.equal(
+    await neededWhere('C:\\Users\\me\\code\\tool\\res\\a.png', list),
+    'Part of the tool project'
+  )
+  assert.equal(await neededWhere('D:\\work\\site\\img\\a.png', list), 'Part of the site project')
+  // A stray package.json in the user's own folder does not make Pictures a project.
+  assert.equal(await neededWhere('C:\\Users\\me\\Pictures\\a.png', list), null)
+  assert.equal(await neededWhere('C:\\Users\\me\\Downloads\\a.mp4', async () => null), null)
 })

@@ -1,3 +1,5 @@
+// First: settles the profile folder before scanner.ts opens the catalogue in it.
+import { defaultUserData } from './appProfile'
 import { app, shell, BrowserWindow, ipcMain, protocol, crashReporter, Menu, dialog, powerMonitor, nativeImage, net } from 'electron'
 import { join, basename, extname } from 'path'
 import { Worker } from 'worker_threads'
@@ -11,6 +13,7 @@ import { initUpdates } from './updater'
 import { initCalendar } from './calendarService'
 import { eventCards } from './calendarEvents'
 import { initEvents } from './eventsService'
+import { parseGazetteer, labelFor, type Gazetteer } from './placeNames'
 import { initReleaseHistory, initAnalytics } from './releaseAndPrivacy'
 import { isMatchingAllowed, setMatchingAllowed, consentList, type ConsentDb } from './calendarConsent'
 import { listCollections, collectionFiles, type ColDb } from './collections'
@@ -25,7 +28,9 @@ import icon from '../../resources/icon.png?asset'
 import { listMountedVolumes, probeDrives, invalidateMountedVolumes, isEjectBlocked, setEjectBlocked } from './driveEnum'
 import { runEjectHelper } from './driveEject'
 import { canOfferEject, refusalMessage, vetoMessage, type EjectHelperResult } from './ejectPolicy'
-import ffmpegPath from 'ffmpeg-static'
+import { ffmpegExe } from './mediaTools'
+import { approveFolder, checkDestination, hasLinkBelow, leadsIntoProtected, playbackRefusal, sensitiveRoots } from './pathPolicy'
+import { copyToFreeName, freeName, partJournal } from './partFiles'
 import {
   spawnScanUtilityProcess,
   cancelScanUtilityProcess,
@@ -79,6 +84,7 @@ import {
   indexFolderBounded,
   updateFileInPlace,
   isIndexedPath,
+  hasIndexedRow,
   cancelFolderIndex,
   getDriveAvailability,
   checkPathAvailability,
@@ -116,9 +122,12 @@ import {
 } from './scanner'
 import type { LibraryQuery } from './libraryQuery'
 import type { DuResult } from './diskUsage'
+import type { ScannedFile } from './scanner'
 import { duView, findNode } from './treemap'
+import { neededWhere } from './duplicates'
 import { ScanQueue } from './scanQueue'
-import { getMapClusters, getCatalogueVersion } from './scanner'
+import { getMapClusters, getCatalogueVersion, setPlaceLocation, restoreFileLocation, getFileLocation } from './scanner'
+import { parseLocationTarget } from './locationFix'
 
 import {
   initStreamServer,
@@ -145,6 +154,7 @@ import { SyncService, catalogueRoot } from './syncService'
 import {
   normalizeDrive,
   isSafeLocalPath,
+  isAppCachePath,
   hasMediaExtension,
   safePathList,
   safePathRefs,
@@ -155,7 +165,8 @@ import {
   THUMB_NO_PREVIEW,
   videoExts,
   audioExts,
-  isAudioExt
+  isAudioExt,
+  FF_LOCAL_INPUT
 } from './validation'
 import { parseSafeMode, subsystemEnabled } from './runtimeMode'
 import { needsFullWalk, parseIndexFormats, withFormat, type IndexFormats } from './indexFormat'
@@ -268,6 +279,10 @@ if (safeMode.enabled && safeMode.disableGpu) {
 // applies what the last one found and, once settled, finds out for the next.
 // Not in safe mode: a diagnostic session runs Chromium's own defaults.
 const gpuChoicePath = join(app.getPath('userData'), 'gpu-choice.json')
+
+// Unfinished copies (.dfpart) left on a drive that was unplugged or by a closed
+// app; deleted once their drive is back (see partFiles.ts and sendDrivesNow).
+const parts = partJournal(join(app.getPath('userData'), 'pending-parts.json'))
 
 // Per volume, the index format it was last fully walked at (see indexFormat.ts).
 const indexFormatPath = join(app.getPath('userData'), 'index-format.json')
@@ -464,8 +479,6 @@ watcherManager.onNeedsReconcile = (driveKey, reason) => {
     syncService.request(driveKey, { reason, delayMs: 1500, minGapMs: reason === 'watcher overflow' ? 30_000 : undefined })
   }
 }
-
-const ffmpegExe = ffmpegPath ? ffmpegPath.replace('app.asar', 'app.asar.unpacked') : 'ffmpeg'
 
 let mainWindow: BrowserWindow
 /** Copies and moves running right now. A restart to install an update waits for zero. */
@@ -879,6 +892,11 @@ async function sendDrivesNow(): Promise<void> {
     const mounted = new Set(letters)
     for (const l of letters) primeVolumeCache(l, volumes.get(l) ?? null)
     for (const known of knownDriveLetters) if (!mounted.has(known)) primeVolumeCache(known, null)
+    // A drive that just appeared (every drive, at the first poll) may hold an
+    // unfinished copy from when it was unplugged or the app was closed.
+    if (parts.pending().length && letters.some((l) => !mountedBefore.has(l))) {
+      void parts.sweep().then((n) => n && diag('transfer', `deleted ${n} unfinished cop${n === 1 ? 'y' : 'ies'} (.dfpart)`))
+    }
     trackOpenDriveMount(mounted)
 
     // Not every drive letter is storage. Windows hands out a letter for a SUBST
@@ -1054,22 +1072,41 @@ app.whenReady().then(() => {
     // one file under another's record; a distinct status lets the renderer say
     // which of those happened instead of showing a blank tile either way.
     //
-    // Thumbnails we generated ourselves live in userData, not on the indexed
-    // volume, so they are exempt.
-    if (!filePath.toLowerCase().startsWith(app.getPath('userData').toLowerCase())) {
+    // Thumbnails and other files we generated ourselves live in the app's
+    // cache folders in userData, not on the indexed volume, so they are
+    // exempt. Only those folders: the rest of userData is the catalogue, its
+    // backups and the Calendar sign-in.
+    const userData = app.getPath('userData')
+    if (isAppCachePath(filePath, userData)) {
+      // Our own folders hold no links; one there would lead out of them.
+      if (await hasLinkBelow(filePath, userData)) return new Response('Forbidden', { status: 403 })
+    } else {
       // `?v=` names the volume of the row being shown (All Drives can show two
       // volumes' files at one literal path). Without it, the volume mounted at
       // the letter now is assumed, as before.
-      const availability = checkPathAvailability(filePath, mediaUrlVolume(request.url) ?? undefined)
+      const volume = mediaUrlVolume(request.url)
+      const availability = checkPathAvailability(filePath, volume ?? undefined)
       if (availability.status === 'drive-offline') {
         return new Response('Drive not connected', { status: 503 })
       }
       if (availability.status === 'volume-mismatch') {
         return new Response('Different volume', { status: 409 })
       }
+      // Only files in the index. A `?v=` is the page's own claim, so it is
+      // honoured only when that volume really has a row at this path.
+      if (!(volume ? isIndexedPath(filePath, volume) : hasIndexedRow(filePath))) {
+        console.warn('[media protocol] Rejected unindexed path request')
+        return new Response('Forbidden', { status: 403 })
+      }
       // A relinked folder is served from where the user said it is, using the
       // same resolver the thumbnail and playback paths use.
       filePath = availability.resolved
+      // An indexed path that runs through a link or a subst letter is followed
+      // only to somewhere that is not a system or app folder.
+      if (await leadsIntoProtected(filePath, sensitiveRoots(userData))) {
+        console.warn('[media protocol] Rejected link into a protected folder')
+        return new Response('Forbidden', { status: 403 })
+      }
     }
 
     const lower = filePath.toLowerCase()
@@ -1100,7 +1137,9 @@ app.whenReady().then(() => {
     return fileResponse(filePath, request.headers.get('range'))
   })
 
-  electronApp.setAppUserModelId('com.electron')
+  // A Microsoft Store (MSIX) copy takes its identity from the package; overriding it
+  // would split its taskbar button and notifications from the Start menu entry.
+  if (!process.windowsStore) electronApp.setAppUserModelId('com.electron')
   app.on('browser-window-created', (_, window) => {
     optimizer.watchWindowShortcuts(window)
   })
@@ -1158,7 +1197,7 @@ app.whenReady().then(() => {
     allowed: [...safeMode.allow],
     sampleFolder: safeMode.sampleFolder,
     userDataPath: app.getPath('userData'),
-    isDefaultUserData: app.getPath('userData').toLowerCase() === join(app.getPath('appData'), 'diskframe').toLowerCase(),
+    isDefaultUserData: app.getPath('userData').toLowerCase() === defaultUserData().toLowerCase(),
     // The actual installed version, not a value baked into the renderer bundle -
     // this reads the packaged app's own version in a built install too.
     appVersion: app.getVersion(),
@@ -1172,7 +1211,12 @@ app.whenReady().then(() => {
   })
   // Media only: shell.openPath on an .exe or .bat would run it.
   ipcMain.on('open-file', (_event, filePath: string) => {
-    if (isSafeLocalPath(filePath) && hasMediaExtension(filePath)) void shell.openPath(resolveStoredPath(filePath))
+    if (!isSafeLocalPath(filePath) || !hasMediaExtension(filePath)) return
+    const target = resolveStoredPath(filePath)
+    void playbackRefusal(filePath, target, hasIndexedRow, sensitiveRoots(app.getPath('userData'))).then((no) => {
+      if (no) console.warn('[open-file] refused: ' + no)
+      else void shell.openPath(target)
+    })
   })
 
   // ── relinking a moved folder ──
@@ -1579,6 +1623,8 @@ app.whenReady().then(() => {
         order: q.order === 'reverse' ? 'reverse' : 'default',
         sort: (SORT_KEYS as readonly string[]).includes(String(q.sort)) ? (q.sort as LibraryQuery['sort']) : 'date',
         bbox: normalizeBounds((q as { bbox?: unknown }).bbox),
+        cells: normalizeCells((q as { cells?: unknown }).cells),
+        collectionId: normalizeCollectionId(q.collectionId),
         folder: normalizeFolder(q.folder)
       }
     }
@@ -1597,8 +1643,15 @@ app.whenReady().then(() => {
       order: q.order === 'reverse' ? 'reverse' : 'default',
       sort: (SORT_KEYS as readonly string[]).includes(String(q.sort)) ? (q.sort as LibraryQuery['sort']) : 'date',
       bbox: normalizeBounds((q as { bbox?: unknown }).bbox),
+      cells: normalizeCells((q as { cells?: unknown }).cells),
+      collectionId: normalizeCollectionId(q.collectionId),
       folder: normalizeFolder(q.folder)
     }
+  }
+
+  /** One event's id (a positive integer), or nothing. Only ever a bound SQL parameter. */
+  function normalizeCollectionId(raw: unknown): number | null {
+    return Number.isSafeInteger(raw) && (raw as number) > 0 ? (raw as number) : null
   }
 
   /** A folder prefix ("C:\Pictures\") or nothing. Only ever a bound SQL parameter. */
@@ -1606,6 +1659,16 @@ app.whenReady().then(() => {
     return typeof raw === 'string' && raw.length <= 4096 && /^[A-Za-z]:\\/.test(raw) && raw.endsWith('\\')
       ? raw
       : null
+  }
+
+  /** A map pin's cells: a real cell size and integer ids, or nothing. Only ever bound SQL parameters. */
+  function normalizeCells(raw: unknown): { size: number; ids: number[] } | null {
+    const c = raw as { size?: unknown; ids?: unknown } | null | undefined
+    if (!c || typeof c !== 'object' || !Array.isArray(c.ids)) return null
+    const size = Number(c.size)
+    if (!Number.isFinite(size) || size <= 0 || size > 360) return null
+    const ids = c.ids.slice(0, 5000).filter((v): v is number => Number.isSafeInteger(v) && (v as number) >= 0)
+    return ids.length ? { size, ids } : null
   }
 
   /** Four finite edges or nothing - a half-specified box must not widen a query. */
@@ -1677,6 +1740,30 @@ app.whenReady().then(() => {
     )
     diag('map', `clusters z${z}: ${clusters.length} cells (${Date.now() - t0}ms)`)
     return { clusters }
+  })
+
+  // A wrong position, corrected by hand (locationFix.ts). The place's files are
+  // exactly its cells - what its panel lists; without cells nothing is written.
+  ipcMain.handle('set-place-location', async (_event, raw) => {
+    const { query, to } = (raw ?? {}) as { query?: unknown; to?: unknown }
+    const q = await normalizeQuery(query)
+    const target = parseLocationTarget(to)
+    if (!q || !q.cells || target === undefined) return { ok: false, changed: 0 }
+    const changed = setPlaceLocation(q, target) ?? 0
+    diag('map', `location ${target ? 'moved' : 'removed'} for ${changed} files`)
+    return { ok: true, changed }
+  })
+
+  ipcMain.handle('file-location', (_event, raw) => {
+    const { path: p, volumeId } = (raw ?? {}) as { path?: unknown; volumeId?: unknown }
+    if (typeof p !== 'string') return null
+    return getFileLocation(p, typeof volumeId === 'string' ? volumeId : null)
+  })
+
+  ipcMain.handle('restore-file-location', async (_event, raw) => {
+    const { path: p, volumeId } = (raw ?? {}) as { path?: unknown; volumeId?: unknown }
+    if (typeof p !== 'string') return false
+    return restoreFileLocation(p, typeof volumeId === 'string' ? volumeId : null)
   })
 
   ipcMain.handle('library-page', async (_event, raw) => {
@@ -1934,11 +2021,27 @@ app.whenReady().then(() => {
     if (!s) return null
     return key === ALL_DRIVES_KEY || sameVolumes(await volumesFor(key), s.volumes) ? s : null
   }
+  /** Each copy marked with why it is likely needed where it is, if it is. Folders are listed fresh each time. */
+  async function withNeeded(groups: ScannedFile[][]): Promise<ScannedFile[][]> {
+    const listed = new Map<string, Promise<string[] | null>>()
+    const list = (dir: string): Promise<string[] | null> => {
+      let p = listed.get(dir)
+      if (!p) listed.set(dir, (p = fs.promises.readdir(dir).catch(() => null)))
+      return p
+    }
+    await Promise.all(
+      groups.flat().map(async (f) => {
+        const why = await neededWhere(f.path, list)
+        if (why) f.needed = why
+      })
+    )
+    return groups
+  }
   ipcMain.handle('find-duplicates', async (_event, raw: unknown) => {
     const key = scanKey(raw)
     if (!key) return { error: 'Pick a drive first.' }
     const r = await duplicates.run(key)
-    return 'groups' in r ? { groups: filesByIdGroups(r.groups) } : r
+    return 'groups' in r ? { groups: await withNeeded(filesByIdGroups(r.groups)) } : r
   })
   /** What the page shows on opening: the saved result, and whether a search is running. */
   ipcMain.handle('duplicates-state', async (_event, raw: unknown) => {
@@ -1949,7 +2052,7 @@ app.whenReady().then(() => {
       running: duplicates.has(key),
       progress: duplicates.progress.get(key),
       at: s?.at,
-      groups: s ? filesByIdGroups(s.groups) : undefined
+      groups: s ? await withNeeded(filesByIdGroups(s.groups)) : undefined
     }
   })
   ipcMain.handle('cancel-duplicates', (_event, raw: unknown) => {
@@ -1979,10 +2082,23 @@ app.whenReady().then(() => {
       return null
     }
   }
+  // A load in flight, so the start-up warm-up and a page opening meanwhile parse the file once.
+  let duLoad: { key: string; p: Promise<DuSaved | null> } | null = null
   async function savedDiskUsage(drive: string): Promise<DuSaved | null> {
     const meta = savedDiskUsageMeta(drive)
     if (!meta) return null
     if (duMem?.drive === drive && duMem.volume === meta.volume && duMem.at === meta.at) return duMem
+    const key = `${drive}|${meta.volume}|${meta.at}`
+    if (duLoad?.key !== key) {
+      const p = loadSavedDiskUsage(drive).finally(() => {
+        // Dropped once settled: duMem holds the walk, and a failed read is tried again next time.
+        if (duLoad?.p === p) duLoad = null
+      })
+      duLoad = { key, p }
+    }
+    return duLoad.p
+  }
+  async function loadSavedDiskUsage(drive: string): Promise<DuSaved | null> {
     try {
       const raw = await promisify(zlib.gunzip)(await fs.promises.readFile(duFiles(drive).data))
       const t = Date.now()
@@ -2071,10 +2187,14 @@ app.whenReady().then(() => {
     } catch {
       // No walk saved yet.
     }
-    for (const n of names) {
-      const m = /^([A-Z])\.json$/.exec(n)
-      if (m && savedDiskUsageMeta(`${m[1]}:`)) void diskUsage.run(`${m[1]}:`)
-    }
+    const drives = names
+      .map((n) => /^([A-Z])\.json$/.exec(n)?.[1])
+      .filter((l): l is string => !!l && !!savedDiskUsageMeta(`${l}:`))
+      .map((l) => `${l}:`)
+    // Open the first saved walk now (a second or so for a system drive), so the
+    // Disk usage page shows it at once instead of while the refresh below runs.
+    if (drives[0]) await savedDiskUsage(drives[0])
+    for (const d of drives) void diskUsage.run(d)
   }
   mainWindow.webContents.once('did-finish-load', () => {
     // After the start-up work (drive detection, sync) has had its turn.
@@ -2208,6 +2328,23 @@ app.whenReady().then(() => {
     diag('calendar', `matching ${allowed ? 'allowed' : 'not allowed'} for a drive`)
     return true
   })
+  // The bundled cities file, read once on first use (~150k lines). Missing or
+  // unreadable means no place names - events are then titled by date.
+  let gaz: Gazetteer | null | undefined
+  const gazetteer = (): Gazetteer | null => {
+    if (gaz !== undefined) return gaz
+    try {
+      const t0 = Date.now()
+      // resources/** is unpacked from app.asar (electron-builder.yml asarUnpack).
+      const root = app.getAppPath().replace('app.asar', 'app.asar.unpacked')
+      gaz = parseGazetteer(fs.readFileSync(join(root, 'resources', 'geo', 'cities.tsv'), 'utf8'))
+      diag('events', `cities file: ${gaz.name.length} places in ${Date.now() - t0}ms`)
+    } catch {
+      gaz = null
+      diag('events', 'no cities file bundled: events are titled by date')
+    }
+    return gaz
+  }
   initEvents({
     ipcMain,
     db: catalogueDb as unknown as ColDb,
@@ -2230,6 +2367,10 @@ app.whenReady().then(() => {
     getPrefs: getDiscoveryPrefs,
     setPrefs: setDiscoveryPrefs,
     isSafeLocalPath,
+    placeLabel: (spots) => {
+      const g = gazetteer()
+      return g ? labelFor(g, spots) : null
+    },
     log: (m) => diag('events', m)
   })
 
@@ -2591,6 +2732,8 @@ app.whenReady().then(() => {
       properties: ['openDirectory', 'createDirectory']
     })
     if (res.canceled || !res.filePaths.length) return null
+    // The user's own choice: a transfer may write here (pathPolicy).
+    await approveFolder(res.filePaths[0])
     return res.filePaths[0]
   })
 
@@ -2888,39 +3031,8 @@ app.whenReady().then(() => {
   // Copy and move differ only in the filesystem call and how the index row is
   // carried over, so they share one implementation. Both used to open their own
   // better-sqlite3 connection alongside the scanner's, which meant two writers
-  // on one WAL database for the duration of a transfer.
-  /**
-   * Copies `src` to a name that does not exist yet in `dir`: "IMG_1.JPG", then
-   * "IMG_1 (1).JPG"... COPYFILE_EXCL makes the check and the write one step,
-   * so nothing already at the destination is ever overwritten. Asynchronous:
-   * a synchronous copy ran on this thread, which also routes input, so
-   * transferring a few gigabytes of video froze the window until it finished.
-   */
-  async function copyToFreeName(src: string, dir: string): Promise<string> {
-    const ext = extname(src)
-    const stem = basename(src, ext)
-    for (let n = 0; n < 1000; n++) {
-      const dest = join(dir, n === 0 ? `${stem}${ext}` : `${stem} (${n})${ext}`)
-      try {
-        await fs.promises.copyFile(src, dest, fs.constants.COPYFILE_EXCL)
-        return dest
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
-      }
-    }
-    throw new Error('No free file name at the destination')
-  }
-
-  /** A name that does not exist yet in `dir`, for a same-volume rename. */
-  async function freeName(src: string, dir: string): Promise<string> {
-    const ext = extname(src)
-    const stem = basename(src, ext)
-    for (let n = 0; n < 1000; n++) {
-      const dest = join(dir, n === 0 ? `${stem}${ext}` : `${stem} (${n})${ext}`)
-      if (!(await fs.promises.access(dest).then(() => true, () => false))) return dest
-    }
-    throw new Error('No free file name at the destination')
-  }
+  // on one WAL database for the duration of a transfer. Copies go through a
+  // journaled .dfpart name (partFiles.ts).
 
   // Stopping is only ever between files: a file is either wholly at its
   // destination or not there at all, and a move's original is removed only
@@ -2972,42 +3084,35 @@ app.whenReady().then(() => {
       destDrive?: unknown
       destDir?: unknown
     }
-    const sources = safePathList(filePaths)
+    // Only the library's own media. Any other path would let page content
+    // copy a program into, say, the Startup folder, where Windows runs it.
+    const requested = safePathList(filePaths)
+    const sources = requested.filter((p) => hasMediaExtension(p) && hasIndexedRow(p))
+    const refused = requested
+      .filter((p) => !sources.includes(p))
+      .map((p) => ({ path: p, error: 'Not a file in your library' }))
     const drive = normalizeDrive(destDrive)
-    if (!drive || sources.length === 0) return { success: [], failed: [], cancelled: 0, renamed: 0 }
+    if (!drive || sources.length === 0) return { success: [], failed: refused, cancelled: 0, renamed: 0 }
 
-    // A folder the user picked on the destination drive, or that drive's root.
-    // Anything else - another drive, a relative path, a folder that is not
-    // there - is refused rather than guessed at.
-    let destRoot = `${drive}\\`
-    if (destDir !== undefined && destDir !== null && destDir !== '') {
-      const dir = String(destDir)
-      const isDir = isSafeLocalPath(dir) && (await fs.promises.stat(dir).then((s) => s.isDirectory(), () => false))
-      if (!isDir || normalizeDrive(dir.slice(0, 2)) !== drive) {
-        const error = isDir
-          ? 'Destination folder is not on that drive'
-          : 'Destination folder does not exist or cannot be opened'
-        return {
-          success: [],
-          failed: sources.map((p) => ({ path: p, error })),
-          cancelled: 0,
-          renamed: 0
-        }
-      }
-      destRoot = dir
+    // The destination drive's root or a folder the user picked in the native
+    // dialog, compared after resolving links, never a system or app folder.
+    const dest = await checkDestination(typeof destDir === 'string' ? destDir : undefined, drive, sensitiveRoots(app.getPath('userData')))
+    if ('error' in dest) {
+      return { success: [], failed: [...refused, ...sources.map((p) => ({ path: p, error: dest.error }))], cancelled: 0, renamed: 0 }
     }
+    const destRoot = dest.dir
     // Checked here, with no await before the count goes up, so an eject that
     // found no transfer running cannot have one start under it.
     if (isEjectBlocked(drive) || sources.some((p) => isEjectBlocked(p))) {
       return {
         success: [],
-        failed: sources.map((p) => ({ path: p, error: 'The drive is being ejected' })),
+        failed: [...refused, ...sources.map((p) => ({ path: p, error: 'The drive is being ejected' }))],
         cancelled: 0,
         renamed: 0
       }
     }
     const success: string[] = []
-    const failed: { path: string; error: string }[] = []
+    const failed: { path: string; error: string }[] = [...refused]
     let completed = 0
     let cancelled = 0
     // Saved under "name (1)" because the name was taken at the destination.
@@ -3069,7 +3174,7 @@ app.whenReady().then(() => {
           if (!(await fs.promises.access(real).then(() => true, () => false))) throw new Error('Source file does not exist')
 
           if (mode === 'copy') {
-            const dest = await copyToFreeName(real, destRoot)
+            const dest = await copyToFreeName(real, destRoot, parts)
             if (basename(dest) !== basename(real)) renamed++
             bytesWritten += (await fs.promises.stat(dest).catch(() => null))?.size ?? 0
             record(() => recordCopiedFile(src, dest, drive))
@@ -3082,7 +3187,7 @@ app.whenReady().then(() => {
               if ((renameErr as NodeJS.ErrnoException).code !== 'EXDEV') throw renameErr
               // Across drives a move is a copy and a delete. The original goes
               // only once the copy is complete; a short copy is removed instead.
-              dest = await copyToFreeName(real, destRoot)
+              dest = await copyToFreeName(real, destRoot, parts)
               const [a, b] = await Promise.all([fs.promises.stat(real), fs.promises.stat(dest)])
               if (a.size !== b.size) {
                 await fs.promises.unlink(dest).catch(() => {})
@@ -3129,11 +3234,16 @@ app.whenReady().then(() => {
   ipcMain.handle('get-video-play-info', async (_event, { filePath, startSecs }: { filePath: string; startSecs?: number }) => {
     if (!isSafeLocalPath(filePath)) throw new Error('Invalid file path')
     if (isEjectBlocked(filePath)) throw new Error('Drive is being ejected')
+    // Library files only: the stream server and ffmpeg open whatever this returns.
+    // Asked before resolving, which may relink the row to the file's new place.
+    const indexed = hasIndexedRow(filePath)
     const res = resolveMediaFile(filePath)
     if (!res.exists) {
       throw new Error(`File not found: ${filePath}`)
     }
     const targetPath = res.path
+    const refusal = await playbackRefusal(filePath, targetPath, () => indexed, sensitiveRoots(app.getPath('userData')))
+    if (refusal) throw new Error(refusal)
     streamingPath = targetPath
     const port = await initStreamServer()
     authorizeStreamPath(targetPath)
@@ -3165,7 +3275,7 @@ app.whenReady().then(() => {
   let playingPath: string | null = null
   let streamingPath: string | null = null
 
-  ipcMain.handle('start-mpv', (_event, { filePath, relativeBounds, deferShow, volumeId }) => {
+  ipcMain.handle('start-mpv', async (_event, { filePath, relativeBounds, deferShow, volumeId }) => {
     if (!subsystemEnabled(safeMode, 'mpv')) {
       diag('safe-mode', 'mpv start refused (mpv subsystem off)')
       throw new Error('mpv disabled in safe mode')
@@ -3178,10 +3288,15 @@ app.whenReady().then(() => {
       const a = checkPathAvailability(filePath, volumeId)
       if (a.status === 'drive-offline' || a.status === 'volume-mismatch') throw new Error('Drive not connected')
     }
+    // Library files only, and the row of the volume the viewer named. Asked
+    // before resolving, which may relink the row to the file's new place.
+    const indexed = typeof volumeId === 'string' && volumeId ? isIndexedPath(filePath, volumeId) : hasIndexedRow(filePath)
     const res = resolveMediaFile(filePath)
     if (!res.exists) {
       throw new Error(`File not found on disk: ${filePath}`)
     }
+    const refusal = await playbackRefusal(filePath, res.path, () => indexed, sensitiveRoots(app.getPath('userData')))
+    if (refusal) throw new Error(refusal)
     playingPath = res.path
     return initMpv(res.path, relativeBounds, mainWindow, { deferShow: deferShow === true })
   })
@@ -3288,6 +3403,7 @@ app.whenReady().then(() => {
     }
 
     const ff = spawn(ffmpegExe, [
+      ...FF_LOCAL_INPUT,
       '-i',
       inputPath,
       '-c:v',

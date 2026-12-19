@@ -59,6 +59,20 @@ jobs:
           gh release download build-deps --repo "$GITHUB_REPOSITORY" --pattern mpv.exe --dir resources/bin/win
           echo "$(tr -d '[:space:]' < scripts/mpv.sha256)  resources/bin/win/mpv.exe" | sha256sum --check
 
+      # ffmpeg.exe and ffprobe.exe parse every video the app scans, so they are a
+      # pinned current build (gyan.dev, the builder ffmpeg-static used), not
+      # whatever an npm package carries. The zip is checked against the digest
+      # GitHub published for it, and both binaries against scripts/ffmpeg.sha256.
+      - name: Fetch ffmpeg and ffprobe
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download 9.1 --repo GyanD/codexffmpeg --pattern ffmpeg-9.1-essentials_build.zip --dir "$RUNNER_TEMP"
+          echo "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd  $RUNNER_TEMP/ffmpeg-9.1-essentials_build.zip" | sha256sum --check
+          unzip -j -o "$RUNNER_TEMP/ffmpeg-9.1-essentials_build.zip" '*/bin/ffmpeg.exe' '*/bin/ffprobe.exe' -d resources/bin/win
+          sha256sum --check scripts/ffmpeg.sha256
+
       # Signed only if a certificate has been added to the repository secrets;
       # without one electron-builder builds unsigned, as every release so far.
       # scripts/verify-pack.cjs fails the build if a runtime binary is missing.

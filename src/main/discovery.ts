@@ -10,6 +10,7 @@
  */
 import { applyDiscovery, type ColDb, type Confidence, type Discovered, type FileRef } from './collections.ts'
 import type { DateSource } from './captureTime.ts'
+import { VALID_GPS_SQL } from './geo.ts'
 
 export interface GeoItem extends FileRef {
   lat: number
@@ -44,6 +45,12 @@ export const DISCOVERY_DEFAULTS = {
   /** Empty days allowed inside one trip. */
   tripMaxGapDays: 1,
   tripMinItems: 4,
+  /**
+   * One trip never spans places further apart than this, km: a Mysore weekend
+   * straight into a Goa week is two trips, and photos with the same time at two
+   * far-apart places (two cameras, two drives) are never one event.
+   */
+  tripSplitKm: 150,
   /** The usual area for a day is read from photo-days within this many days of it... */
   baselineWindowDays: 180,
   /** ...ignoring this many days either side, so a long trip cannot become its own "usual area". */
@@ -85,8 +92,7 @@ export function discoveryRowsSql(volumeIds: string[]): { sql: string; params: un
           WHERE volume_id IN (${volumeIds.map(() => '?').join(',') || 'NULL'})
             AND hidden = 0 AND trashed_at IS NULL AND date IS NOT NULL
             AND date_source IN (${RELIABLE_SOURCES.map((s) => `'${s}'`).join(',')})
-            AND lat IS NOT NULL AND lng IS NOT NULL AND NOT (lat = 0 AND lng = 0)
-            AND lat BETWEEN -90 AND 90 AND lng BETWEEN -180 AND 180`,
+            AND ${VALID_GPS_SQL}`,
     params: volumeIds
   }
 }
@@ -364,8 +370,8 @@ export function discoverTrips(items: GeoItem[], opts: DiscoveryOptions = {}): Di
     const last = run[run.length - 1]
     const span = last - first + 1
     if (span < o.tripMinDays || span > o.tripMaxDays) continue
-    const members = run.flatMap((d) => awayItems.get(d)!)
-    if (members.length < o.tripMinItems) continue
+    const runItems = run.flatMap((d) => awayItems.get(d)!)
+    if (runItems.length < o.tripMinItems) continue
     // Left from one place and came back to it - or a move?
     const inRun = new Set(run)
     const iFirst = lowerBound(first)
@@ -383,19 +389,43 @@ export function discoverTrips(items: GeoItem[], opts: DiscoveryOptions = {}): Di
     )
       continue
     const support = Math.max(...run.map((d) => baseline.get(d)?.support ?? 0))
-    const s = summarise(members)
-    out.push({
-      kind: 'trip',
-      members: members.map(ref),
-      lat: s.lat,
-      lng: s.lng,
-      radiusM: Math.round(Math.max(...members.map((i) => haversineM(s, i)))),
-      startMs: s.startMs,
-      endMs: s.endMs,
-      confidence: home ? 'high' : support >= o.baselineMinDays ? 'medium' : ('low' as Confidence)
-    })
+    for (const members of byRegion(runItems, o.tripSplitKm * 1000)) {
+      if (members.length < o.tripMinItems) continue
+      const s = summarise(members)
+      out.push({
+        kind: 'trip',
+        members: members.map(ref),
+        lat: s.lat,
+        lng: s.lng,
+        radiusM: Math.round(Math.max(...members.map((i) => haversineM(s, i)))),
+        startMs: s.startMs,
+        endMs: s.endMs,
+        confidence: home ? 'high' : support >= o.baselineMinDays ? 'medium' : ('low' as Confidence)
+      })
+    }
   }
   return out
+}
+
+/**
+ * Splits a trip's photos into regions: in time order, each photo joins the
+ * region whose centre is within `maxM`, else starts a new one.
+ * ponytail: greedy, order-dependent at the edges; fine at 150 km, use proper
+ * single-linkage if trips ever need finer legs.
+ */
+function byRegion(items: GeoItem[], maxM: number): GeoItem[][] {
+  const regions: { lat: number; lng: number; items: GeoItem[] }[] = []
+  for (const it of [...items].sort((a, b) => a.t - b.t)) {
+    const r = regions.find((g) => haversineM(g, it) <= maxM)
+    if (!r) {
+      regions.push({ lat: it.lat, lng: it.lng, items: [it] })
+      continue
+    }
+    r.items.push(it)
+    r.lat += (it.lat - r.lat) / r.items.length
+    r.lng += (it.lng - r.lng) / r.items.length
+  }
+  return regions.map((g) => g.items)
 }
 
 /** Both kinds for one scope, as the main process applies them. */

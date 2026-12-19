@@ -92,6 +92,10 @@ const api = {
   },
   mapClusters: (query: unknown, zoom: number, bounds: unknown) =>
     ipcRenderer.invoke('library-map-clusters', { query, zoom, bounds }),
+  setPlaceLocation: (query: unknown, to: unknown) => ipcRenderer.invoke('set-place-location', { query, to }),
+  fileLocation: (path: string, volumeId: string | null) => ipcRenderer.invoke('file-location', { path, volumeId }),
+  restoreFileLocation: (path: string, volumeId: string | null) =>
+    ipcRenderer.invoke('restore-file-location', { path, volumeId }),
   /** One bounded window of rows for a query. */
   libraryPage: (query: unknown, offset: number, limit: number) =>
     ipcRenderer.invoke('library-page', { query, offset, limit }),
@@ -166,6 +170,8 @@ const api = {
   eventsDiscover: (drive: string) => ipcRenderer.invoke('events-discover', drive),
   collectionFiles: (id: number) => ipcRenderer.invoke('collection-files', id),
   collectionCover: (ref: { path: string; volumeId: string }) => ipcRenderer.invoke('collection-cover', ref),
+  placeLabel: (spots: unknown) => ipcRenderer.invoke('place-label', spots),
+  eventsInCells: (drive: string, cells: unknown) => ipcRenderer.invoke('events-in-cells', { drive, cells }),
   collectionCreate: (c: unknown) => ipcRenderer.invoke('collection-create', c),
   collectionUpdate: (u: unknown) => ipcRenderer.invoke('collection-update', u),
   collectionAdd: (id: number, refs: unknown) => ipcRenderer.invoke('collection-add', { id, refs }),

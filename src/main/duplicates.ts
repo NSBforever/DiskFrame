@@ -184,3 +184,50 @@ export async function findDuplicates(
   tick(0, true)
   return { groups, hashes }
 }
+
+/** Folders whose files belong to Windows or an installed program. */
+const SYSTEM_DIRS = new Set([
+  'windows',
+  'program files',
+  'program files (x86)',
+  'programdata',
+  'appdata'
+])
+/** Files that mark a folder as a code project's root. */
+const PROJECT_MARKERS = new Set([
+  '.git',
+  'package.json',
+  'cargo.toml',
+  'pyproject.toml',
+  'requirements.txt',
+  'go.mod',
+  'pom.xml',
+  'build.gradle',
+  'cmakelists.txt',
+  'composer.json',
+  'gemfile'
+])
+
+/**
+ * Why a copy is likely needed where it is, or null: it sits inside Windows or
+ * an installed program, or inside a code project (a folder above it holds
+ * package.json, .git, a .sln and the like), where the project loads it by
+ * that path. `list` gives a folder's names, or null if it cannot be listed.
+ * A user's own folder (C:\Users\name) is never taken as a project, even with
+ * a stray package.json in it.
+ */
+export async function neededWhere(
+  path: string,
+  list: (dir: string) => Promise<string[] | null>
+): Promise<string | null> {
+  const dirs = path.split(/[\\/]/).slice(0, -1)
+  if (dirs.some((d) => SYSTEM_DIRS.has(d.toLowerCase())))
+    return 'Part of Windows or an installed app'
+  const home = dirs[1]?.toLowerCase() === 'users' ? 3 : 1
+  for (let i = dirs.length; i > home; i--) {
+    const names = await list(dirs.slice(0, i).join('\\'))
+    if (names?.some((n) => PROJECT_MARKERS.has(n.toLowerCase()) || /\.sln$/i.test(n)))
+      return `Part of the ${dirs[i - 1]} project`
+  }
+  return null
+}

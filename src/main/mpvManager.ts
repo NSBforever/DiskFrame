@@ -267,6 +267,13 @@ export async function initMpv(
     '--osc=no',
     '--no-config',
     '--input-default-bindings=no',
+    // Local files only. A "video" that is really an m3u, pls, EDL or HLS
+    // playlist otherwise makes mpv fetch the URLs in it (measured: 1-2
+    // connections each). Both lavf layers are held to file:, and URLs are
+    // never handed to youtube-dl.
+    '--stream-lavf-o=protocol_whitelist=file',
+    '--demuxer-lavf-o=protocol_whitelist=file',
+    '--ytdl=no',
     // Decoded and ready on its first frame, but silent until revealMpv().
     ...(opts.deferShow ? ['--pause'] : []),
     filePath

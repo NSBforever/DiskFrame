@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { ChevronRight, Folder, FolderOpen, HardDrive, Loader2, RefreshCw } from 'lucide-react'
 import { ALL_DRIVES_KEY, DOC_EXTS, PHOTO_EXTS, VIDEO_EXTS } from '../../../main/libraryQuery'
 import { formatBytes, squarify, type DuNode, type Rect } from '../../../main/treemap'
+import ScanRing from './ScanRing'
 import './DiskUsage.css'
 
 /**
@@ -123,11 +124,12 @@ function DriveUsage({ drive }: { drive: string }): React.JSX.Element {
       if (p.drive === root) setProgress(p)
     })
     void (async () => {
-      await open([])
+      // A running walk first: that answers at once, while opening the saved walk can take a second or two.
       const s = await window.api.diskUsageState(root)
       if (!me.on) return
       if (s?.progress) setProgress(s.progress)
       if (s?.running) void scan()
+      await open([])
     })()
     return () => {
       me.on = false
@@ -239,7 +241,7 @@ function DriveUsage({ drive }: { drive: string }): React.JSX.Element {
         </div>
       </header>
 
-      {running && (
+      {running && view && (
         <div className="du-progress" role="status">
           <div className="du-bar">
             <div style={{ width: `${pct}%` }} />
@@ -254,6 +256,20 @@ function DriveUsage({ drive }: { drive: string }): React.JSX.Element {
           </span>
         </div>
       )}
+
+      {running && !view && (
+        <ScanRing pct={progress.used ? pct : undefined} label={`Scanning ${root}`}>
+          <span>
+            {progress.files.toLocaleString()} files · {formatBytes(progress.bytes)}
+            {progress.used ? ` of ${formatBytes(progress.used)} used` : ''}
+          </span>
+          <span className="scan-ring-path" title={progress.dir}>
+            {progress.dir || 'Listing folders…'}
+          </span>
+        </ScanRing>
+      )}
+
+      {status === 'loading' && !running && <ScanRing label="Opening last scan" />}
 
       {status === 'error' && <p className="du-empty">The scan stopped: {error}</p>}
 

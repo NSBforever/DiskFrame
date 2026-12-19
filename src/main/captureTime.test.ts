@@ -1,7 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import sharp from 'sharp'
-import { parseExifOffset, wallAtOffset, fsEarliest, videoCaptureTime } from './captureTime.ts'
+import {
+  parseExifOffset,
+  wallAtOffset,
+  fsEarliest,
+  videoCaptureTime,
+  firstTagValues
+} from './captureTime.ts'
 import { readPhotoMeta } from './photoGps.ts'
 
 test('EXIF offsets parse to minutes east of UTC', () => {
@@ -112,4 +118,27 @@ test('a photo with no recorded offset keeps the old local reading', async () => 
   const m = await readPhotoMeta(await jpegWithExif({ DateTimeOriginal: '2026:11:18 10:15:00' }))
   assert.equal(m.date?.getTime(), new Date(2026, 10, 18, 10, 15, 0).getTime())
   assert.equal(m.offsetMin, null)
+})
+
+// ffprobe 9 joins a repeated tag with ';'; ffprobe 4 printed one value.
+test('a repeated video tag still gives its capture time', () => {
+  const tags = firstTagValues({
+    creation_time: '2020-05-01T10:00:00.000000Z;2020-05-01T10:00:00Z',
+    'com.apple.quicktime.location.ISO6709': '+10.0000+020.0000/;+10.0000+020.0000/'
+  })
+  assert.equal(tags?.['com.apple.quicktime.location.ISO6709'], '+10.0000+020.0000/')
+  assert.equal(
+    videoCaptureTime(tags, undefined, null)?.date.toISOString(),
+    '2020-05-01T10:00:00.000Z'
+  )
+  assert.equal(
+    videoCaptureTime(
+      { creation_time: '2020-05-01T10:00:00.000000Z;2020-05-01T10:00:00Z' },
+      undefined,
+      null
+    ),
+    null,
+    'unnormalised it would be lost'
+  )
+  assert.equal(firstTagValues(undefined), undefined)
 })

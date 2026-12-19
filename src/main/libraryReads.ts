@@ -25,6 +25,7 @@ import {
   clusterThumbsSql,
   clusterCellSize,
   MAX_CLUSTERS,
+  CELL_ROW,
   folderChildrenSql,
   type FolderChild,
   type LibraryQuery
@@ -67,6 +68,10 @@ export interface MapCluster {
   /** Cell coordinates, stable for a given zoom - the renderer keys markers on them. */
   cx: number
   cy: number
+  /** Cell width in degrees this cluster was made with. */
+  cell: number
+  /** The cells this pin stands for (one, until the map merges overlapping pins). Opening the pin reads exactly these. */
+  ids: number[]
   count: number
   lat: number
   lng: number
@@ -84,7 +89,7 @@ export interface MapCluster {
 const MAX_CACHED = 4
 
 const queryKey = (q: LibraryQuery): string =>
-  JSON.stringify([q.drive, q.volumeId, q.volumeIds ?? null, q.nav, q.search, q.groupBy, q.order, q.sort ?? 'date', q.bbox ?? null, q.folder ?? null])
+  JSON.stringify([q.drive, q.volumeId, q.volumeIds ?? null, q.nav, q.search, q.groupBy, q.order, q.sort ?? 'date', q.bbox ?? null, q.cells ?? null, q.collectionId ?? null, q.folder ?? null])
 
 export class LibraryReads {
   private orderings = new Map<string, { version: string; ids: number[] }>()
@@ -261,6 +266,8 @@ export class LibraryReads {
       return {
         cx: r.cx,
         cy: r.cy,
+        cell,
+        ids: [r.cy * CELL_ROW + r.cx],
         count: r.n,
         lat: r.lat,
         lng: r.lng,
